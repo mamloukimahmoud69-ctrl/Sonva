@@ -262,6 +262,28 @@ class UserPreferencesRepository private constructor(
     prefs[UserPrefKeys.VIDEO_REORDER_HINT_SHOWN] == true
   }
 
+  // Hidden Videos view / sort / manual order (strictly isolated from Regular Videos and Music)
+  val hiddenVideoViewModeFlow: Flow<VideoViewMode> = safeData.map { prefs ->
+    VideoViewMode.fromWireName(prefs[UserPrefKeys.HIDDEN_VIDEO_VIEW_MODE])
+  }
+
+  val hiddenVideoSortSpecFlow: Flow<VideoSortSpec> = safeData.map { prefs ->
+    val field = VideoSortField.fromWireName(prefs[UserPrefKeys.HIDDEN_VIDEO_SORT_FIELD])
+    val dir = SortDirection.fromWireName(
+      raw = prefs[UserPrefKeys.HIDDEN_VIDEO_SORT_DIRECTION],
+      fallback = field.defaultDirection(),
+    )
+    VideoSortSpec(field = field, direction = dir)
+  }
+
+  val hiddenVideoManualOrderFlow: Flow<List<String>> = safeData.map { prefs ->
+    decodeJsonStringList(prefs[UserPrefKeys.HIDDEN_VIDEO_MANUAL_ORDER])
+  }
+
+  val hiddenVideoReorderHintShownFlow: Flow<Boolean> = safeData.map { prefs ->
+    prefs[UserPrefKeys.HIDDEN_VIDEO_REORDER_HINT_SHOWN] == true
+  }
+
   val videoIdentityRecordsFlow: Flow<List<VideoIdentityRecord>> = safeData.map { prefs ->
     decodeVideoIdentityRecords(prefs[UserPrefKeys.VIDEO_IDENTITY_RECORDS_JSON])
   }
@@ -401,6 +423,25 @@ class UserPreferencesRepository private constructor(
 
   suspend fun markVideoReorderHintShown() {
     dataStore.edit { it[UserPrefKeys.VIDEO_REORDER_HINT_SHOWN] = true }
+  }
+
+  suspend fun saveHiddenVideoViewMode(mode: VideoViewMode) {
+    dataStore.edit { it[UserPrefKeys.HIDDEN_VIDEO_VIEW_MODE] = mode.wireName }
+  }
+
+  suspend fun saveHiddenVideoSortSpec(spec: VideoSortSpec) {
+    dataStore.edit { prefs ->
+      prefs[UserPrefKeys.HIDDEN_VIDEO_SORT_FIELD] = spec.field.wireName
+      prefs[UserPrefKeys.HIDDEN_VIDEO_SORT_DIRECTION] = spec.direction.wireName
+    }
+  }
+
+  suspend fun saveHiddenVideoManualOrder(orderedKeys: List<String>) {
+    dataStore.edit { it[UserPrefKeys.HIDDEN_VIDEO_MANUAL_ORDER] = JSONArray(orderedKeys).toString() }
+  }
+
+  suspend fun markHiddenVideoReorderHintShown() {
+    dataStore.edit { it[UserPrefKeys.HIDDEN_VIDEO_REORDER_HINT_SHOWN] = true }
   }
 
   suspend fun saveVideoIdentityRecords(records: List<VideoIdentityRecord>) {

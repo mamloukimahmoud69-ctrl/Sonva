@@ -22,4 +22,5 @@
     <string name="cd_hidden_videos">الفيديوهات المخفية</string>
     <string name="cd_select_videos">تحديد الفيديوهات</string>
     <string name="cd_lock_vault">قفل الخزنة</string>
+    <string name="cd_video_options">خيارات الفيديو</string>
 </resources>

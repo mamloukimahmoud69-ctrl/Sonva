@@ -37,11 +37,13 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -107,19 +109,21 @@ fun VideosTopControlRow(
   onQueryChange: (String) -> Unit,
   onSelectSortField: (VideoSortField) -> Unit,
   onEnterSelectionMode: () -> Unit,
-  onOpenHiddenVideos: () -> Unit,
+  onOpenHiddenVideos: (() -> Unit)?,
   onCycleViewMode: () -> Unit,
+  testTagPrefix: String = "video",
   modifier: Modifier = Modifier,
 ) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
   val accent = MaterialTheme.colorScheme.primary
   var menuExpanded by remember { mutableStateOf(false) }
+  val rowTag = if (testTagPrefix == "video") "videos_top_control_row" else "${testTagPrefix}_top_control_row"
 
   Row(
     modifier = modifier
       .fillMaxWidth()
-      .testTag("videos_top_control_row"),
+      .testTag(rowTag),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -140,7 +144,7 @@ fun VideosTopControlRow(
         if (query.isNotEmpty()) {
           IconButton(
             onClick = { onQueryChange("") },
-            modifier = Modifier.testTag("video_search_clear"),
+            modifier = Modifier.testTag("${testTagPrefix}_search_clear"),
           ) {
             Icon(
               Icons.Rounded.Close,
@@ -179,7 +183,7 @@ fun VideosTopControlRow(
       modifier = Modifier
         .weight(1f)
         .heightIn(min = 48.dp)
-        .testTag("video_search_input"),
+        .testTag("${testTagPrefix}_search_input"),
     )
 
     // 2) Sort & Manage Button + Menu
@@ -195,7 +199,7 @@ fun VideosTopControlRow(
           .size(48.dp)
           .clip(RoundedCornerShape(14.dp))
           .clickable { menuExpanded = true }
-          .testTag("video_sort_manage_button"),
+          .testTag("${testTagPrefix}_sort_manage_button"),
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
@@ -210,7 +214,7 @@ fun VideosTopControlRow(
       DropdownMenu(
         expanded = menuExpanded,
         onDismissRequest = { menuExpanded = false },
-        modifier = Modifier.testTag("video_sort_manage_menu"),
+        modifier = Modifier.testTag("${testTagPrefix}_sort_manage_menu"),
       ) {
         VideoSortField.entries.forEach { field ->
           val isSelected = sortSpec.field == field
@@ -222,11 +226,11 @@ fun VideosTopControlRow(
             VideoSortField.SIZE -> strings.videoSortSize
           }
           val tag = when (field) {
-            VideoSortField.MANUAL_DEFAULT -> "video_sort_manual"
-            VideoSortField.DATE_ADDED -> "video_sort_date_added"
-            VideoSortField.TITLE -> "video_sort_title"
-            VideoSortField.DURATION -> "video_sort_duration"
-            VideoSortField.SIZE -> "video_sort_size"
+            VideoSortField.MANUAL_DEFAULT -> "${testTagPrefix}_sort_manual"
+            VideoSortField.DATE_ADDED -> "${testTagPrefix}_sort_date_added"
+            VideoSortField.TITLE -> "${testTagPrefix}_sort_title"
+            VideoSortField.DURATION -> "${testTagPrefix}_sort_duration"
+            VideoSortField.SIZE -> "${testTagPrefix}_sort_size"
           }
           DropdownMenuItem(
             text = {
@@ -283,20 +287,22 @@ fun VideosTopControlRow(
             menuExpanded = false
             onEnterSelectionMode()
           },
-          modifier = Modifier.testTag("video_menu_select_videos"),
+          modifier = Modifier.testTag("${testTagPrefix}_menu_select_videos"),
         )
 
-        DropdownMenuItem(
-          text = { Text(strings.hiddenVideosTitle, fontWeight = FontWeight.Medium) },
-          leadingIcon = {
-            Icon(Icons.Rounded.Lock, contentDescription = stringResource(R.string.cd_hidden_videos))
-          },
-          onClick = {
-            menuExpanded = false
-            onOpenHiddenVideos()
-          },
-          modifier = Modifier.testTag("video_menu_hidden_videos"),
-        )
+        if (onOpenHiddenVideos != null) {
+          DropdownMenuItem(
+            text = { Text(strings.hiddenVideosTitle, fontWeight = FontWeight.Medium) },
+            leadingIcon = {
+              Icon(Icons.Rounded.Lock, contentDescription = stringResource(R.string.cd_hidden_videos))
+            },
+            onClick = {
+              menuExpanded = false
+              onOpenHiddenVideos()
+            },
+            modifier = Modifier.testTag("${testTagPrefix}_menu_hidden_videos"),
+          )
+        }
       }
     }
 
@@ -314,7 +320,7 @@ fun VideosTopControlRow(
         .size(48.dp)
         .clip(RoundedCornerShape(14.dp))
         .clickable(onClick = onCycleViewMode)
-        .testTag("video_view_switch_button"),
+        .testTag("${testTagPrefix}_view_switch_button"),
     ) {
       Box(contentAlignment = Alignment.Center) {
         Icon(
@@ -332,9 +338,12 @@ fun VideosTopControlRow(
 fun VideoSelectionActionBar(
   selectedCount: Int,
   onSelectAll: () -> Unit,
-  onHideSelected: () -> Unit,
+  onHideSelected: () -> Unit = {},
   onRemoveFromAppClick: () -> Unit,
   onClose: () -> Unit,
+  isHiddenVault: Boolean = false,
+  onUnhideSelected: () -> Unit = {},
+  testTagPrefix: String = "video",
 ) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
@@ -346,7 +355,7 @@ fun VideoSelectionActionBar(
     border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
     modifier = Modifier
       .fillMaxWidth()
-      .testTag("video_selection_bar"),
+      .testTag("${testTagPrefix}_selection_bar"),
   ) {
     Row(
       modifier = Modifier
@@ -359,7 +368,7 @@ fun VideoSelectionActionBar(
         onClick = onClose,
         modifier = Modifier
           .size(48.dp)
-          .testTag("video_selection_close"),
+          .testTag("${testTagPrefix}_selection_close"),
       ) {
         Icon(Icons.Rounded.Close, contentDescription = strings.cancel, tint = glass.textPrimary)
       }
@@ -378,21 +387,35 @@ fun VideoSelectionActionBar(
         onClick = onSelectAll,
         modifier = Modifier
           .size(48.dp)
-          .testTag("video_select_all_btn"),
+          .testTag("${testTagPrefix}_select_all_btn"),
       ) {
         Icon(Icons.Rounded.SelectAll, contentDescription = strings.videoSelectAll, tint = glass.textPrimary)
       }
 
-      TextButton(
-        onClick = onHideSelected,
-        enabled = selectedCount > 0,
-        modifier = Modifier
-          .heightIn(min = 48.dp)
-          .testTag("video_hide_selected_btn"),
-      ) {
-        Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(strings.videoHideSelected, fontWeight = FontWeight.SemiBold)
+      if (isHiddenVault) {
+        TextButton(
+          onClick = onUnhideSelected,
+          enabled = selectedCount > 0,
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("${testTagPrefix}_unhide_selected_btn"),
+        ) {
+          Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(strings.videoUnhide, fontWeight = FontWeight.SemiBold)
+        }
+      } else {
+        TextButton(
+          onClick = onHideSelected,
+          enabled = selectedCount > 0,
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("${testTagPrefix}_hide_selected_btn"),
+        ) {
+          Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(4.dp))
+          Text(strings.videoHideSelected, fontWeight = FontWeight.SemiBold)
+        }
       }
 
       TextButton(
@@ -400,7 +423,7 @@ fun VideoSelectionActionBar(
         enabled = selectedCount > 0,
         modifier = Modifier
           .heightIn(min = 48.dp)
-          .testTag("video_remove_selected_btn"),
+          .testTag("${testTagPrefix}_remove_selected_btn"),
       ) {
         Icon(
           Icons.Rounded.DeleteOutline,
@@ -595,6 +618,7 @@ fun VideoPartialAccessBanner(
 @Composable
 fun VideoReorderHintBanner(
   onDismiss: () -> Unit,
+  testTagPrefix: String = "video",
   modifier: Modifier = Modifier,
 ) {
   val strings = LocalSonvaStrings.current
@@ -605,7 +629,7 @@ fun VideoReorderHintBanner(
     border = BorderStroke(1.dp, glass.cardBorder),
     modifier = modifier
       .fillMaxWidth()
-      .testTag("video_reorder_hint_banner"),
+      .testTag("${testTagPrefix}_reorder_hint_banner"),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
@@ -623,7 +647,7 @@ fun VideoReorderHintBanner(
         onClick = onDismiss,
         modifier = Modifier
           .size(48.dp)
-          .testTag("video_reorder_hint_dismiss"),
+          .testTag("${testTagPrefix}_reorder_hint_dismiss"),
       ) {
         Icon(Icons.Rounded.Close, contentDescription = strings.cancel, tint = glass.textMuted, modifier = Modifier.size(18.dp))
       }
@@ -641,149 +665,260 @@ fun VideoListItemCard(
   onClick: () -> Unit,
   onShare: () -> Unit,
   onSharePositioned: (LayoutCoordinates) -> Unit = {},
+  isHiddenVaultCard: Boolean = false,
+  onExpandAccess: (() -> Unit)? = null,
+  onUnhideSingle: (() -> Unit)? = null,
+  onRemoveSingleFromApp: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
+  val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
   val accent = MaterialTheme.colorScheme.primary
-  val thumbModel: Any? = remember(video.thumbnailUri) {
-    video.thumbnailUri.takeIf { it.isNotBlank() }?.let { raw ->
+  val accessible = video.isAccessible
+  val thumbModel: Any? = remember(video.thumbnailUri, accessible) {
+    if (!accessible) null
+    else video.thumbnailUri.takeIf { it.isNotBlank() }?.let { raw ->
       val uri = Uri.parse(raw)
       if (uri.scheme == "file") File(uri.path.orEmpty()) else uri
     }
   }
+  var cardMenuExpanded by remember { mutableStateOf(false) }
+
+  val cardTag = when {
+    !isHiddenVaultCard -> "video_card_${video.id}"
+    accessible -> "hidden_video_card_${video.id}"
+    else -> "hidden_video_inaccessible_${video.id}"
+  }
 
   GlassCard(
-    onClick = onClick,
+    onClick = if (selectionMode || accessible) onClick else null,
     borderColor = when {
       isSelected -> accent
       isDragging -> accent
+      !accessible -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
       else -> glass.cardBorder
     },
     modifier = modifier
       .fillMaxWidth()
-      .testTag("video_card_${video.id}"),
+      .testTag(cardTag),
   ) {
-    Row(
-      modifier = Modifier.padding(10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      if (selectionMode) {
-        Icon(
-          imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-          contentDescription = null,
-          tint = if (isSelected) accent else glass.textSecondary,
-          modifier = Modifier
-            .padding(end = 8.dp)
-            .size(24.dp),
-        )
-      }
-
-      Box(
-        modifier = Modifier
-          .size(width = 114.dp, height = 70.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .background(Color.Black.copy(alpha = 0.55f)),
-        contentAlignment = Alignment.Center,
-      ) {
-        if (thumbModel != null) {
-          SubcomposeAsyncImage(
-            model = thumbModel,
-            contentDescription = stringResource(R.string.cd_video_thumbnail),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-          )
-        } else {
+    Column(modifier = Modifier.padding(10.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        if (selectionMode) {
           Icon(
-            Icons.Rounded.Videocam,
-            contentDescription = stringResource(R.string.cd_video_thumbnail),
-            tint = glass.textSecondary,
+            imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+            contentDescription = null,
+            tint = if (isSelected) accent else glass.textSecondary,
+            modifier = Modifier
+              .padding(end = 8.dp)
+              .size(24.dp),
           )
         }
 
         Box(
           modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.65f)),
+            .size(width = 114.dp, height = 70.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black.copy(alpha = if (accessible) 0.55f else 0.78f)),
           contentAlignment = Alignment.Center,
         ) {
-          Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-        }
-
-        Surface(
-          shape = RoundedCornerShape(6.dp),
-          color = Color.Black.copy(alpha = 0.72f),
-          modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(4.dp),
-        ) {
-          Text(
-            text = formatDurationMs(video.durationMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-          )
-        }
-      }
-
-      Spacer(Modifier.width(12.dp))
-
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = video.displayTitle,
-          style = MaterialTheme.typography.titleSmall,
-          color = glass.textPrimary,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-          if (video.resolutionLabel.isNotEmpty()) {
-            Surface(
-              shape = RoundedCornerShape(6.dp),
-              color = accent.copy(alpha = 0.22f),
+          if (accessible && thumbModel != null) {
+            SubcomposeAsyncImage(
+              model = thumbModel,
+              contentDescription = stringResource(R.string.cd_video_thumbnail),
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+              modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.65f)),
+              contentAlignment = Alignment.Center,
             ) {
-              Text(
-                text = video.resolutionLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-              )
+              Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+          } else if (!accessible) {
+            Icon(
+              Icons.Rounded.WarningAmber,
+              contentDescription = strings.videoHiddenInaccessibleBadge,
+              tint = MaterialTheme.colorScheme.error,
+              modifier = Modifier.size(26.dp),
+            )
+          } else {
+            Icon(
+              Icons.Rounded.Videocam,
+              contentDescription = stringResource(R.string.cd_video_thumbnail),
+              tint = glass.textSecondary,
+            )
+            Box(
+              modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
             }
           }
-          if (video.bucketName.isNotBlank()) {
+
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = Color.Black.copy(alpha = 0.72f),
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .padding(4.dp),
+          ) {
             Text(
-              text = video.bucketName,
-              style = MaterialTheme.typography.bodySmall,
-              color = glass.textSecondary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+              text = formatDurationMs(video.durationMs),
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White,
+              modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
             )
           }
         }
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = video.displayTitle,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (accessible) glass.textPrimary else glass.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Spacer(Modifier.height(4.dp))
+          if (!accessible) {
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+              modifier = Modifier.testTag("hidden_inaccessible_badge_${video.id}"),
+            ) {
+              Text(
+                text = strings.videoHiddenInaccessibleBadge,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+          } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+              if (video.resolutionLabel.isNotEmpty()) {
+                Surface(
+                  shape = RoundedCornerShape(6.dp),
+                  color = accent.copy(alpha = 0.22f),
+                ) {
+                  Text(
+                    text = video.resolutionLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  )
+                }
+              }
+              if (video.bucketName.isNotBlank()) {
+                Text(
+                  text = video.bucketName,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = glass.textSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+        }
+
+        if (showDragHandle && !selectionMode) {
+          Icon(
+            Icons.Rounded.DragIndicator,
+            contentDescription = null,
+            tint = glass.textMuted,
+            modifier = Modifier
+              .padding(end = 2.dp)
+              .size(18.dp),
+          )
+        }
+
+        if (!selectionMode) {
+          if (isHiddenVaultCard && onUnhideSingle != null && onRemoveSingleFromApp != null) {
+            Box {
+              IconButton(
+                onClick = { cardMenuExpanded = true },
+                modifier = Modifier
+                  .size(48.dp)
+                  .onGloballyPositioned(onSharePositioned)
+                  .testTag("hidden_card_menu_${video.id}"),
+              ) {
+                Icon(
+                  Icons.Rounded.MoreVert,
+                  contentDescription = stringResource(R.string.cd_video_options),
+                  tint = glass.textSecondary,
+                )
+              }
+              DropdownMenu(
+                expanded = cardMenuExpanded,
+                onDismissRequest = { cardMenuExpanded = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text(strings.videoUnhide) },
+                  leadingIcon = { Icon(Icons.Rounded.Visibility, contentDescription = null) },
+                  onClick = {
+                    cardMenuExpanded = false
+                    onUnhideSingle()
+                  },
+                  modifier = Modifier.testTag("hidden_unhide_${video.id}"),
+                )
+                DropdownMenuItem(
+                  text = { Text(strings.videoRemoveFromApp, color = MaterialTheme.colorScheme.error) },
+                  leadingIcon = {
+                    Icon(
+                      Icons.Rounded.DeleteOutline,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.error,
+                    )
+                  },
+                  onClick = {
+                    cardMenuExpanded = false
+                    onRemoveSingleFromApp()
+                  },
+                  modifier = Modifier.testTag("hidden_remove_${video.id}"),
+                )
+              }
+            }
+          } else {
+            IconButton(
+              onClick = onShare,
+              modifier = Modifier
+                .size(48.dp)
+                .onGloballyPositioned(onSharePositioned)
+                .testTag("video_share_${video.id}"),
+            ) {
+              Icon(Icons.Rounded.Share, contentDescription = null, tint = glass.textSecondary)
+            }
+          }
+        }
       }
 
-      if (showDragHandle && !selectionMode) {
-        Icon(
-          Icons.Rounded.DragIndicator,
-          contentDescription = null,
-          tint = glass.textMuted,
-          modifier = Modifier
-            .padding(end = 2.dp)
-            .size(18.dp),
+      if (!accessible && onExpandAccess != null) {
+        Spacer(Modifier.height(6.dp))
+        Text(
+          text = strings.videoHiddenInaccessibleMsg,
+          style = MaterialTheme.typography.bodySmall,
+          color = glass.textMuted,
         )
-      }
-
-      if (!selectionMode) {
-        IconButton(
-          onClick = onShare,
+        Spacer(Modifier.height(6.dp))
+        Button(
+          onClick = onExpandAccess,
+          colors = ButtonDefaults.buttonColors(containerColor = accent),
           modifier = Modifier
-            .size(48.dp)
-            .onGloballyPositioned(onSharePositioned)
-            .testTag("video_share_${video.id}"),
+            .heightIn(min = 48.dp)
+            .testTag("hidden_grant_access_${video.id}"),
         ) {
-          Icon(Icons.Rounded.Share, contentDescription = null, tint = glass.textSecondary)
+          Text(strings.videoExpandAccessBtn, fontWeight = FontWeight.SemiBold)
         }
       }
     }
@@ -800,27 +935,42 @@ fun VideoGridItemCard(
   onClick: () -> Unit,
   onShare: () -> Unit,
   onSharePositioned: (LayoutCoordinates) -> Unit = {},
+  isHiddenVaultCard: Boolean = false,
+  onExpandAccess: (() -> Unit)? = null,
+  onUnhideSingle: (() -> Unit)? = null,
+  onRemoveSingleFromApp: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
+  val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
   val accent = MaterialTheme.colorScheme.primary
-  val thumbModel: Any? = remember(video.thumbnailUri) {
-    video.thumbnailUri.takeIf { it.isNotBlank() }?.let { raw ->
+  val accessible = video.isAccessible
+  val thumbModel: Any? = remember(video.thumbnailUri, accessible) {
+    if (!accessible) null
+    else video.thumbnailUri.takeIf { it.isNotBlank() }?.let { raw ->
       val uri = Uri.parse(raw)
       if (uri.scheme == "file") File(uri.path.orEmpty()) else uri
     }
   }
+  var cardMenuExpanded by remember { mutableStateOf(false) }
+
+  val cardTag = when {
+    !isHiddenVaultCard -> "video_card_${video.id}"
+    accessible -> "hidden_video_card_${video.id}"
+    else -> "hidden_video_inaccessible_${video.id}"
+  }
 
   GlassCard(
-    onClick = onClick,
+    onClick = if (selectionMode || accessible) onClick else null,
     borderColor = when {
       isSelected -> accent
       isDragging -> accent
+      !accessible -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
       else -> glass.cardBorder
     },
     modifier = modifier
       .fillMaxWidth()
-      .testTag("video_card_${video.id}"),
+      .testTag(cardTag),
   ) {
     Column(modifier = Modifier.padding(if (isCompactThreeCol) 6.dp else 8.dp)) {
       Box(
@@ -828,15 +978,22 @@ fun VideoGridItemCard(
           .fillMaxWidth()
           .aspectRatio(if (isCompactThreeCol) 1.0f else 16f / 10f)
           .clip(RoundedCornerShape(if (isCompactThreeCol) 10.dp else 12.dp))
-          .background(Color.Black.copy(alpha = 0.55f)),
+          .background(Color.Black.copy(alpha = if (accessible) 0.55f else 0.78f)),
         contentAlignment = Alignment.Center,
       ) {
-        if (thumbModel != null) {
+        if (accessible && thumbModel != null) {
           SubcomposeAsyncImage(
             model = thumbModel,
             contentDescription = stringResource(R.string.cd_video_thumbnail),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
+          )
+        } else if (!accessible) {
+          Icon(
+            Icons.Rounded.WarningAmber,
+            contentDescription = strings.videoHiddenInaccessibleBadge,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(if (isCompactThreeCol) 24.dp else 28.dp),
           )
         } else {
           Icon(
@@ -862,22 +1019,78 @@ fun VideoGridItemCard(
             }
           }
         } else if (!isCompactThreeCol) {
-          IconButton(
-            onClick = onShare,
-            modifier = Modifier
-              .align(Alignment.TopEnd)
-              .size(48.dp)
-              .onGloballyPositioned(onSharePositioned)
-              .testTag("video_share_${video.id}"),
-          ) {
-            Box(
+          if (isHiddenVaultCard && onUnhideSingle != null && onRemoveSingleFromApp != null) {
+            Box(modifier = Modifier.align(Alignment.TopEnd)) {
+              IconButton(
+                onClick = { cardMenuExpanded = true },
+                modifier = Modifier
+                  .size(48.dp)
+                  .onGloballyPositioned(onSharePositioned)
+                  .testTag("hidden_card_menu_${video.id}"),
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.52f)),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Icon(
+                    Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(R.string.cd_video_options),
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+              DropdownMenu(
+                expanded = cardMenuExpanded,
+                onDismissRequest = { cardMenuExpanded = false },
+              ) {
+                DropdownMenuItem(
+                  text = { Text(strings.videoUnhide) },
+                  leadingIcon = { Icon(Icons.Rounded.Visibility, contentDescription = null) },
+                  onClick = {
+                    cardMenuExpanded = false
+                    onUnhideSingle()
+                  },
+                  modifier = Modifier.testTag("hidden_unhide_${video.id}"),
+                )
+                DropdownMenuItem(
+                  text = { Text(strings.videoRemoveFromApp, color = MaterialTheme.colorScheme.error) },
+                  leadingIcon = {
+                    Icon(
+                      Icons.Rounded.DeleteOutline,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.error,
+                    )
+                  },
+                  onClick = {
+                    cardMenuExpanded = false
+                    onRemoveSingleFromApp()
+                  },
+                  modifier = Modifier.testTag("hidden_remove_${video.id}"),
+                )
+              }
+            }
+          } else {
+            IconButton(
+              onClick = onShare,
               modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.52f)),
-              contentAlignment = Alignment.Center,
+                .align(Alignment.TopEnd)
+                .size(48.dp)
+                .onGloballyPositioned(onSharePositioned)
+                .testTag("video_share_${video.id}"),
             ) {
-              Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+              Box(
+                modifier = Modifier
+                  .size(28.dp)
+                  .clip(CircleShape)
+                  .background(Color.Black.copy(alpha = 0.52f)),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+              }
             }
           }
         }
@@ -903,12 +1116,41 @@ fun VideoGridItemCard(
       Text(
         text = video.displayTitle,
         style = if (isCompactThreeCol) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
-        color = glass.textPrimary,
+        color = if (accessible) glass.textPrimary else glass.textSecondary,
         maxLines = if (isCompactThreeCol) 1 else 2,
         overflow = TextOverflow.Ellipsis,
       )
 
-      if (!isCompactThreeCol && video.bucketName.isNotBlank()) {
+      if (!accessible) {
+        Spacer(Modifier.height(3.dp))
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+          modifier = Modifier.testTag("hidden_inaccessible_badge_${video.id}"),
+        ) {
+          Text(
+            text = strings.videoHiddenInaccessibleBadge,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.error,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+          )
+        }
+        if (!isCompactThreeCol && onExpandAccess != null) {
+          Spacer(Modifier.height(4.dp))
+          OutlinedButton(
+            onClick = onExpandAccess,
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("hidden_grant_access_${video.id}"),
+          ) {
+            Text(strings.videoExpandAccessBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+      } else if (!isCompactThreeCol && video.bucketName.isNotBlank()) {
         Spacer(Modifier.height(2.dp))
         Text(
           text = video.bucketName,

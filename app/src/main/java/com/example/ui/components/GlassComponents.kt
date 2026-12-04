@@ -2,12 +2,26 @@ package com.example.ui.components
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -31,12 +46,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Share
@@ -62,21 +79,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Shader
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
@@ -87,6 +125,7 @@ import com.example.ui.theme.LocalSonvaGlass
 import com.example.ui.theme.SonvaGlassTokens
 import java.io.File
 import java.util.Locale
+import java.util.Random
 
 val SonvaActionPillCornerRadius = 14.dp
 val SonvaActionPillShape = RoundedCornerShape(SonvaActionPillCornerRadius)
@@ -124,6 +163,222 @@ fun rememberSonvaBevelGlassStyle(
         ),
       ),
     )
+  }
+}
+
+@Immutable
+data class ConcavePlayPauseSemanticsSpec(
+  val sizeDp: Float,
+  val isRecessedConcave: Boolean,
+  val innerShadowAlpha: Float,
+  val oppositeHighlightAlpha: Float,
+  val playing: Boolean,
+)
+
+val ConcavePlayPauseSpecKey =
+  SemanticsPropertyKey<ConcavePlayPauseSemanticsSpec>("ConcavePlayPauseSpec")
+var SemanticsPropertyReceiver.concavePlayPauseSpec by ConcavePlayPauseSpecKey
+
+@Composable
+fun SonvaConcavePlayPauseButton(
+  playing: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  size: Dp = 68.dp,
+  iconSize: Dp = 32.dp,
+  accent: Color = MaterialTheme.colorScheme.primary,
+  testTag: String? = null,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val pressProgress by animateFloatAsState(
+    targetValue = if (isPressed) 1f else 0f,
+    animationSpec = tween(durationMillis = 110),
+    label = "concave_play_pause_press_progress",
+  )
+  val pressScale = lerp(1f, 0.94f, pressProgress)
+
+  val innerShadowAlpha = lerp(0.58f, 0.72f, pressProgress)
+  val bounceLightAlpha = lerp(0.24f, 0.14f, pressProgress)
+  val grainShader = remember { createGrainImageShader(sizePx = 128, alpha = 14) }
+  val iconTint = remember(accent) {
+    if (lerp(accent, Color.Black, 0.22f).luminance() > 0.54f) {
+      Color(0xFF0A0D14)
+    } else {
+      Color.White
+    }
+  }
+
+  val baseMod = modifier
+    .size(size)
+    .graphicsLayer {
+      scaleX = pressScale
+      scaleY = pressScale
+    }
+    .drawBehind {
+      // 0. الظل الخارجي الناعم أسفل اليمين (Drop Shadow)
+      val r = this.size.minDimension / 2f
+      if (r > 0f) {
+        val cx = this.size.width / 2f
+        val cy = this.size.height / 2f
+        drawIntoCanvas { canvas ->
+          val shadowPaint = Paint().apply {
+            color = Color.Black.copy(alpha = lerp(0.55f, 0.35f, pressProgress))
+            asFrameworkPaint().maskFilter = BlurMaskFilter(
+              (r * lerp(0.16f, 0.08f, pressProgress)).coerceAtLeast(0.5f),
+              BlurMaskFilter.Blur.NORMAL,
+            )
+          }
+          val shadowOffset = r * lerp(0.075f, 0.03f, pressProgress)
+          canvas.drawCircle(
+            center = Offset(cx + shadowOffset, cy + shadowOffset),
+            radius = r * 0.98f,
+            paint = shadowPaint,
+          )
+        }
+      }
+    }
+    .clip(CircleShape)
+    .clickable(
+      interactionSource = interactionSource,
+      indication = LocalIndication.current,
+      role = Role.Button,
+      onClick = onClick,
+    )
+    .semantics {
+      concavePlayPauseSpec = ConcavePlayPauseSemanticsSpec(
+        sizeDp = size.value,
+        isRecessedConcave = true,
+        innerShadowAlpha = innerShadowAlpha,
+        oppositeHighlightAlpha = bounceLightAlpha,
+        playing = playing,
+      )
+    }
+    .let { if (testTag != null) it.testTag(testTag) else it }
+
+  Box(
+    modifier = baseMod,
+    contentAlignment = Alignment.Center,
+  ) {
+    Canvas(modifier = Modifier.matchParentSize()) {
+      val radius = this.size.minDimension / 2f
+      val center = Offset(this.size.width / 2f, this.size.height / 2f)
+      val cx = center.x
+      val cy = center.y
+
+      val bezelWidth = radius * 0.135f
+      val dishRadius = (radius - bezelWidth).coerceAtLeast(1f)
+      val chamferStroke = (radius * 0.014f).coerceAtLeast(0.75.dp.toPx())
+
+      // 1. الحلقة الخارجية باللون المتغير الغامق (Darkened Dynamic Accent Bezel)
+      val bezelTopLeft = lerp(accent, Color.Black, 0.48f)
+      val bezelMid = lerp(accent, Color.Black, 0.60f)
+      val bezelBottomRight = lerp(accent, Color.Black, 0.44f)
+      drawCircle(
+        radius = radius,
+        center = center,
+        brush = Brush.linearGradient(
+          colorStops = arrayOf(
+            0.00f to bezelTopLeft,
+            0.52f to bezelMid,
+            1.00f to bezelBottomRight,
+          ),
+          start = Offset(cx - radius, cy - radius),
+          end = Offset(cx + radius, cy + radius),
+        ),
+      )
+
+      // 2. التدرج الرئيسي المقعّر للقرص الداخلي (Concave Dish Base)
+      val topLeftSlope = lerp(accent, Color.Black, lerp(0.46f, 0.58f, pressProgress))
+      val bowlMid = lerp(accent, Color.Black, lerp(0.22f, 0.32f, pressProgress))
+      val bottomRightSlope = lerp(accent, Color.White, lerp(0.14f, 0.07f, pressProgress))
+      drawCircle(
+        radius = dishRadius,
+        center = center,
+        brush = Brush.linearGradient(
+          colorStops = arrayOf(
+            0.00f to topLeftSlope,
+            0.48f to bowlMid,
+            0.82f to accent,
+            1.00f to bottomRightSlope,
+          ),
+          start = Offset(cx - dishRadius, cy - dishRadius),
+          end = Offset(cx + dishRadius, cy + dishRadius),
+        ),
+      )
+
+      // 3. تدرج الظل الشعاعي الداخلي (أعلى اليسار لإبراز العمق المقعّر)
+      drawCircle(
+        radius = dishRadius,
+        center = center,
+        brush = Brush.radialGradient(
+          colorStops = arrayOf(
+            0.00f to Color.Transparent,
+            0.50f to Color.Transparent,
+            0.82f to Color.Black.copy(alpha = innerShadowAlpha * 0.52f),
+            1.00f to Color.Black.copy(alpha = innerShadowAlpha),
+          ),
+          center = Offset(cx + dishRadius * 0.24f, cy + dishRadius * 0.24f),
+          radius = dishRadius * 1.14f,
+        ),
+      )
+
+      // 4. تدرج الانعكاس الضوئي المنتشر (أسفل اليمين)
+      drawCircle(
+        radius = dishRadius,
+        center = center,
+        brush = Brush.radialGradient(
+          colorStops = arrayOf(
+            0.00f to lerp(accent, Color.White, 0.32f).copy(alpha = bounceLightAlpha),
+            0.60f to lerp(accent, Color.White, 0.18f).copy(alpha = bounceLightAlpha * 0.35f),
+            1.00f to Color.Transparent,
+          ),
+          center = Offset(cx + dishRadius * 0.38f, cy + dishRadius * 0.38f),
+          radius = dishRadius * 0.90f,
+        ),
+      )
+
+      // 5. الحافة اللامعة الفاصلة (Chamfer Highlight)
+      drawCircle(
+        radius = dishRadius,
+        center = center,
+        brush = Brush.linearGradient(
+          colorStops = arrayOf(
+            0.00f to Color.White.copy(alpha = lerp(0.52f, 0.32f, pressProgress)),
+            0.35f to lerp(accent, Color.White, 0.38f).copy(alpha = 0.28f),
+            0.70f to Color.Black.copy(alpha = 0.35f),
+            1.00f to lerp(accent, Color.White, 0.20f).copy(alpha = 0.14f),
+          ),
+          start = Offset(cx - dishRadius, cy - dishRadius),
+          end = Offset(cx + dishRadius, cy + dishRadius),
+        ),
+        style = Stroke(width = chamferStroke),
+      )
+
+      // 6. طبقة الحبيبات الدقيقة (Grain Overlay) لإعطاء الملمس المطفي الواقعي
+      drawCircle(
+        radius = radius,
+        center = center,
+        brush = ShaderBrush(grainShader),
+        blendMode = BlendMode.Overlay,
+      )
+    }
+
+    AnimatedContent(
+      targetState = playing,
+      transitionSpec = {
+        (fadeIn(tween(180)) + scaleIn(initialScale = 0.80f, animationSpec = tween(180)))
+          .togetherWith(fadeOut(tween(130)) + scaleOut(targetScale = 0.80f, animationSpec = tween(130)))
+      },
+      label = "concave_play_pause_icon",
+    ) { isPlaying ->
+      Icon(
+        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+        contentDescription = stringResource(R.string.cd_play_pause),
+        tint = iconTint,
+        modifier = Modifier.size(iconSize),
+      )
+    }
   }
 }
 
@@ -535,136 +790,257 @@ fun AddToPlaylistDialog(
   onSelectPlaylist: (String) -> Unit,
   onCreateNewPlaylist: (String) -> Unit,
   playlistCounts: Map<String, Int> = emptyMap(),
+  includeFavorites: Boolean = false,
+  isFavorite: Boolean = false,
+  favoritesCount: Int? = null,
+  onSelectFavorites: (() -> Unit)? = null,
+  alreadyInPlaylists: Set<String> = emptySet(),
 ) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
   val accent = MaterialTheme.colorScheme.primary
   var showCreate by remember { mutableStateOf(false) }
-
-  if (showCreate) {
-    PlaylistNameDialog(
-      title = strings.createPlaylist,
-      initialValue = "",
-      onDismiss = { showCreate = false },
-      onConfirm = { newName ->
-        showCreate = false
-        onCreateNewPlaylist(newName)
-        onDismiss()
-      },
-    )
-    return
-  }
+  var newPlaylistName by remember { mutableStateOf("") }
 
   val containerBg = if (glass.isLight) Color(0xFFF7F8FC) else Color(0xFF1D1539)
   val borderCol = if (glass.isLight) glass.cardBorder else Color.White.copy(alpha = 0.14f)
 
-  Dialog(onDismissRequest = onDismiss) {
+  Dialog(
+    onDismissRequest = {
+      if (showCreate) showCreate = false else onDismiss()
+    },
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
     Surface(
       shape = RoundedCornerShape(26.dp),
       color = containerBg,
       border = BorderStroke(1.dp, borderCol),
       tonalElevation = 0.dp,
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 24.dp)
+        .widthIn(max = 420.dp)
+        .testTag("add_to_playlist_dialog"),
     ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(22.dp),
-      ) {
-        Text(
-          text = strings.addToPlaylist,
-          style = MaterialTheme.typography.titleLarge,
-          color = glass.textPrimary,
-          fontWeight = FontWeight.Bold,
-        )
-
-        Spacer(Modifier.height(14.dp))
-
-        if (playlistNames.isEmpty()) {
+      if (showCreate) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(22.dp),
+        ) {
           Text(
-            text = strings.playlistNameHint,
-            style = MaterialTheme.typography.bodyMedium,
-            color = glass.textSecondary,
-            modifier = Modifier.padding(vertical = 8.dp),
+            text = strings.createPlaylist,
+            style = MaterialTheme.typography.titleLarge,
+            color = glass.textPrimary,
+            fontWeight = FontWeight.Bold,
           )
-        } else {
-          LazyColumn(
+          Spacer(Modifier.height(14.dp))
+          OutlinedTextField(
+            value = newPlaylistName,
+            onValueChange = { newPlaylistName = it },
+            singleLine = true,
+            label = { Text(strings.playlistNameHint) },
             modifier = Modifier
               .fillMaxWidth()
-              .heightIn(max = 260.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+              .testTag("playlist_name_input"),
+          )
+          Spacer(Modifier.height(16.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
           ) {
-            items(playlistNames) { name ->
-              val itemCount = playlistCounts[name]
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable {
-                    onSelectPlaylist(name)
-                    onDismiss()
+            TextButton(
+              onClick = {
+                newPlaylistName = ""
+                showCreate = false
+              },
+            ) {
+              Text(strings.cancel, color = glass.textSecondary, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.width(8.dp))
+            TextButton(
+              onClick = {
+                val clean = newPlaylistName.trim()
+                if (clean.isNotEmpty()) {
+                  showCreate = false
+                  newPlaylistName = ""
+                  onCreateNewPlaylist(clean)
+                  onDismiss()
+                }
+              },
+              modifier = Modifier.testTag("playlist_dialog_confirm"),
+            ) {
+              Text(strings.save, color = accent, fontWeight = FontWeight.Bold)
+            }
+          }
+        }
+      } else {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(22.dp),
+        ) {
+          Text(
+            text = strings.addToPlaylist,
+            style = MaterialTheme.typography.titleLarge,
+            color = glass.textPrimary,
+            fontWeight = FontWeight.Bold,
+          )
+
+          Spacer(Modifier.height(14.dp))
+
+          if (!includeFavorites && playlistNames.isEmpty()) {
+            Text(
+              text = strings.playlistNameHint,
+              style = MaterialTheme.typography.bodyMedium,
+              color = glass.textSecondary,
+              modifier = Modifier.padding(vertical = 8.dp),
+            )
+          } else {
+            LazyColumn(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 280.dp)
+                .testTag("add_to_playlist_list"),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              if (includeFavorites) {
+                item(key = "__smart_favorites__") {
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .heightIn(min = 48.dp)
+                      .clip(RoundedCornerShape(14.dp))
+                      .clickable {
+                        onSelectFavorites?.invoke()
+                        onDismiss()
+                      }
+                      .padding(horizontal = 8.dp, vertical = 10.dp)
+                      .testTag("pick_playlist_favorites"),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(
+                      imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                      contentDescription = null,
+                      tint = if (isFavorite) Color(0xFFFF4D6D) else accent,
+                      modifier = Modifier.size(26.dp),
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = strings.favoritesPlaylist,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = glass.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      if (favoritesCount != null) {
+                        Text(
+                          text = "$favoritesCount ${strings.songCountLabel}",
+                          style = MaterialTheme.typography.bodySmall,
+                          color = glass.textSecondary,
+                        )
+                      }
+                    }
+                    if (isFavorite) {
+                      Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier
+                          .size(20.dp)
+                          .testTag("pick_playlist_favorites_added"),
+                      )
+                    }
                   }
-                  .padding(horizontal = 6.dp, vertical = 10.dp)
-                  .testTag("pick_playlist_$name"),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Icon(
-                  imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                  contentDescription = null,
-                  tint = glass.textSecondary,
-                  modifier = Modifier.size(26.dp),
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = glass.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                }
+              }
+
+              items(playlistNames, key = { "custom_$it" }) { name ->
+                val itemCount = playlistCounts[name]
+                val alreadyAdded = alreadyInPlaylists.contains(name)
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                      onSelectPlaylist(name)
+                      onDismiss()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                    .testTag("pick_playlist_$name"),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                    contentDescription = null,
+                    tint = glass.textSecondary,
+                    modifier = Modifier.size(26.dp),
                   )
-                  if (itemCount != null) {
+                  Spacer(Modifier.width(14.dp))
+                  Column(modifier = Modifier.weight(1f)) {
                     Text(
-                      text = "$itemCount ${strings.playlistItemUnit}",
-                      style = MaterialTheme.typography.bodySmall,
-                      color = glass.textSecondary,
+                      text = name,
+                      style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
+                      color = glass.textPrimary,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    if (itemCount != null) {
+                      Text(
+                        text = "$itemCount ${strings.songCountLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glass.textSecondary,
+                      )
+                    }
+                  }
+                  if (alreadyAdded) {
+                    Icon(
+                      imageVector = Icons.Rounded.Check,
+                      contentDescription = null,
+                      tint = accent,
+                      modifier = Modifier
+                        .size(20.dp)
+                        .testTag("pick_playlist_${name}_added"),
                     )
                   }
                 }
               }
             }
           }
-        }
 
-        Spacer(Modifier.height(14.dp))
+          Spacer(Modifier.height(14.dp))
 
-        OutlinedButton(
-          onClick = { showCreate = true },
-          shape = RoundedCornerShape(50),
-          border = BorderStroke(1.dp, glass.cardBorder),
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .testTag("dialog_new_playlist_btn"),
-        ) {
-          Icon(Icons.Rounded.Add, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-          Spacer(Modifier.width(8.dp))
-          Text(
-            text = strings.createNewPlaylistBtn,
-            color = accent,
-            fontWeight = FontWeight.SemiBold,
-          )
-        }
+          OutlinedButton(
+            onClick = { showCreate = true },
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(1.dp, glass.cardBorder),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("dialog_new_playlist_btn"),
+          ) {
+            Icon(Icons.Rounded.Add, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = strings.createNewPlaylistBtn,
+              color = accent,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
 
-        Spacer(Modifier.height(10.dp))
+          Spacer(Modifier.height(10.dp))
 
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.End,
-        ) {
-          TextButton(onClick = onDismiss) {
-            Text(strings.cancel, color = accent, fontWeight = FontWeight.SemiBold)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+          ) {
+            TextButton(onClick = onDismiss) {
+              Text(strings.cancel, color = accent, fontWeight = FontWeight.SemiBold)
+            }
           }
         }
       }
@@ -763,4 +1139,16 @@ fun shareVideoItem(context: Context, uriString: String, title: String, path: Str
       Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     )
   }
+}
+
+private fun createGrainImageShader(sizePx: Int, alpha: Int): Shader {
+  val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+  val random = Random(42)
+  val pixels = IntArray(sizePx * sizePx)
+  for (i in pixels.indices) {
+    val v = if (random.nextBoolean()) 255 else 0
+    pixels[i] = android.graphics.Color.argb(alpha, v, v, v)
+  }
+  bitmap.setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+  return ImageShader(bitmap.asImageBitmap(), TileMode.Repeated, TileMode.Repeated)
 }

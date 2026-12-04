@@ -27,6 +27,7 @@ data class VideoReconcileResult(
   val hiddenVideos: List<VideoItem>,
   val ambiguousMatches: List<AmbiguousVideoMatch>,
   val manualOrderKeys: List<String>,
+  val hiddenManualOrderKeys: List<String> = emptyList(),
 )
 
 object VideoIdentityEngine {
@@ -90,6 +91,7 @@ object VideoIdentityEngine {
     fullReconciledVolumes: Set<String>,
     accessState: VideoAccessState,
     manualOrderKeys: List<String>,
+    hiddenManualOrderKeys: List<String> = emptyList(),
     markExistingNeedsVerification: Boolean = false,
     sdkInt: Int = Build.VERSION.SDK_INT,
     uriAccessibilityChecker: (VideoIdentityRecord) -> Boolean = { accessState == VideoAccessState.FULL },
@@ -256,6 +258,9 @@ object VideoIdentityEngine {
     val updatedManualOrder = manualOrderKeys.map { key ->
       uriRemapping[key] ?: key
     }.distinct()
+    val updatedHiddenManualOrder = hiddenManualOrderKeys.map { key ->
+      uriRemapping[key] ?: key
+    }.distinct()
 
     val visibleVideos = ArrayList<VideoItem>()
     val hiddenVideos = ArrayList<VideoItem>()
@@ -294,6 +299,7 @@ object VideoIdentityEngine {
       hiddenVideos = hiddenVideos,
       ambiguousMatches = pendingAmbiguous,
       manualOrderKeys = updatedManualOrder,
+      hiddenManualOrderKeys = updatedHiddenManualOrder,
     )
   }
 

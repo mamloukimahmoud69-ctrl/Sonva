@@ -11,7 +11,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,8 +48,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -65,6 +68,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -78,19 +82,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
@@ -101,6 +107,7 @@ import com.example.data.model.PlaybackSnapshot
 import com.example.ui.components.AlbumArtImage
 import com.example.ui.components.GlassAppBar
 import com.example.ui.components.GlassCard
+import com.example.ui.components.SonvaConcavePlayPauseButton
 import com.example.ui.components.formatDurationMs
 import com.example.ui.i18n.LocalSonvaStrings
 import com.example.ui.theme.LocalSonvaGlass
@@ -631,50 +638,37 @@ fun LyricsScreen(
             Column(
               modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  text = formatDurationMs(shownMs),
-                  style = MaterialTheme.typography.labelMedium,
-                  color = Color.White.copy(alpha = 0.75f),
-                )
-                Slider(
-                  value = shownFrac,
-                  onValueChange = {
-                    draggingSlider = true
-                    dragFrac = it
-                  },
-                  onValueChangeFinished = {
-                    draggingSlider = false
-                    onSeekTo((dragFrac * durMs).toLong())
-                  },
-                  colors = SliderDefaults.colors(
-                    thumbColor = accent,
-                    activeTrackColor = accent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.18f),
-                  ),
-                  thumb = {
-                    Box(
-                      modifier = Modifier
-                        .size(14.dp)
-                        .shadow(4.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(accent)
-                    )
-                  },
-                  modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
-                    .height(28.dp)
-                    .testTag("lyrics_seek_slider"),
-                )
-                Text(
-                  text = formatDurationMs(durMs),
-                  style = MaterialTheme.typography.labelMedium,
-                  color = Color.White.copy(alpha = 0.75f),
-                )
+              CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = formatDurationMs(shownMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.75f),
+                  )
+                  LyricsSlimSeekBar(
+                    value = shownFrac,
+                    accent = accent,
+                    onValueChange = {
+                      draggingSlider = true
+                      dragFrac = it
+                    },
+                    onValueChangeFinished = {
+                      draggingSlider = false
+                      onSeekTo((dragFrac * durMs).toLong())
+                    },
+                    modifier = Modifier
+                      .weight(1f)
+                      .padding(horizontal = 8.dp),
+                  )
+                  Text(
+                    text = formatDurationMs(durMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.75f),
+                  )
+                }
               }
 
               Spacer(Modifier.height(6.dp))
@@ -710,52 +704,43 @@ fun LyricsScreen(
                   }
                 }
 
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                  IconButton(
-                    onClick = onPrevious,
-                    modifier = Modifier.size(48.dp).testTag("lyrics_prev_btn"),
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                   ) {
-                    Icon(
-                      imageVector = Icons.Rounded.SkipPrevious,
-                      contentDescription = null,
-                      tint = Color.White,
-                      modifier = Modifier.size(30.dp),
-                    )
-                  }
-
-                  Surface(
-                    shape = CircleShape,
-                    color = accent,
-                    shadowElevation = 10.dp,
-                    onClick = onPlayPause,
-                    modifier = Modifier
-                      .size(58.dp)
-                      .shadow(14.dp, CircleShape, ambientColor = accent, spotColor = accent)
-                      .testTag("lyrics_play_pause_btn"),
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    IconButton(
+                      onClick = onPrevious,
+                      modifier = Modifier.size(48.dp).testTag("lyrics_prev_btn"),
+                    ) {
                       Icon(
-                        imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(R.string.cd_play_pause),
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(30.dp),
                       )
                     }
-                  }
 
-                  IconButton(
-                    onClick = onNext,
-                    modifier = Modifier.size(48.dp).testTag("lyrics_next_btn"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.SkipNext,
-                      contentDescription = null,
-                      tint = Color.White,
-                      modifier = Modifier.size(30.dp),
+                    SonvaConcavePlayPauseButton(
+                      playing = playbackState.playing,
+                      onClick = onPlayPause,
+                      size = 58.dp,
+                      iconSize = 30.dp,
+                      accent = accent,
+                      testTag = "lyrics_play_pause_btn",
                     )
+
+                    IconButton(
+                      onClick = onNext,
+                      modifier = Modifier.size(48.dp).testTag("lyrics_next_btn"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp),
+                      )
+                    }
                   }
                 }
 
@@ -964,4 +949,104 @@ fun EditLyricsScreen(
       }
     }
   }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LyricsSlimSeekBar(
+  value: Float,
+  accent: Color,
+  onValueChange: (Float) -> Unit,
+  onValueChangeFinished: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val interactionSource = remember { MutableInteractionSource() }
+  val isDragged by interactionSource.collectIsDraggedAsState()
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val isInteracting = isDragged || isPressed
+
+  Slider(
+    value = value,
+    onValueChange = onValueChange,
+    onValueChangeFinished = onValueChangeFinished,
+    interactionSource = interactionSource,
+    colors = SliderDefaults.colors(
+      thumbColor = accent,
+      activeTrackColor = accent,
+      inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+    ),
+    thumb = {
+      Box(
+        modifier = Modifier
+          .width(18.dp)
+          .height(48.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          modifier = Modifier
+            .size(18.dp)
+            .testTag("lyrics_seek_thumb"),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (isInteracting) {
+            Box(
+              modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.28f)),
+            )
+          }
+          Box(
+            modifier = Modifier
+              .size(if (isInteracting) 12.dp else 10.dp)
+              .clip(CircleShape)
+              .background(lerp(accent, Color.White, 0.18f))
+              .border(0.75.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+          )
+        }
+      }
+    },
+    track = { sliderState ->
+      val rangeSpan = sliderState.valueRange.endInclusive - sliderState.valueRange.start
+      val activeFraction = if (rangeSpan > 0f) {
+        ((sliderState.value - sliderState.valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+      } else 0f
+
+      Canvas(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(2.8.dp)
+          .testTag("lyrics_seek_track"),
+      ) {
+        val trackH = size.height
+        val corner = CornerRadius(trackH / 2f, trackH / 2f)
+        drawRoundRect(
+          color = Color.White.copy(alpha = 0.16f),
+          topLeft = Offset.Zero,
+          size = Size(size.width, trackH),
+          cornerRadius = corner,
+        )
+        val activeW = (size.width * activeFraction).coerceIn(0f, size.width)
+        if (activeW > 0f) {
+          drawRoundRect(
+            brush = Brush.horizontalGradient(
+              colors = listOf(
+                accent.copy(alpha = 0.80f),
+                accent,
+                lerp(accent, Color.White, 0.25f),
+              ),
+              startX = 0f,
+              endX = activeW.coerceAtLeast(1f),
+            ),
+            topLeft = Offset.Zero,
+            size = Size(activeW, trackH),
+            cornerRadius = corner,
+          )
+        }
+      }
+    },
+    modifier = modifier
+      .heightIn(min = 48.dp)
+      .testTag("lyrics_seek_slider"),
+  )
 }

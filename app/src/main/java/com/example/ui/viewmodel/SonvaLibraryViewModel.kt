@@ -130,6 +130,10 @@ class SonvaLibraryViewModel(application: Application) : AndroidViewModel(applica
 
   val filteredVideos: StateFlow<List<VideoItem>> = videoController.displayedVideos
   val hiddenVideos: StateFlow<List<VideoItem>> = videoController.hiddenVideos
+  val hiddenVideoQuery: StateFlow<String> = videoController.hiddenQuery
+  val hiddenVideoViewMode: StateFlow<VideoViewMode> = videoController.hiddenViewMode
+  val hiddenVideoSortSpec: StateFlow<VideoSortSpec> = videoController.hiddenSortSpec
+  val hiddenVideoReorderHintShown: StateFlow<Boolean> = videoController.hiddenReorderHintShown
   val ambiguousVideoMatches: StateFlow<List<AmbiguousVideoMatch>> = videoController.ambiguousMatches
   val videoViewMode: StateFlow<VideoViewMode> = videoController.videoViewMode
   val videoSortSpec: StateFlow<VideoSortSpec> = videoController.videoSortSpec
@@ -252,7 +256,7 @@ class SonvaLibraryViewModel(application: Application) : AndroidViewModel(applica
       _prepState.value = LibraryPreparationState(
         isPreparing = false,
         audioCount = scannedAudio.size,
-        videoCount = videoController.displayedVideos.value.size + videoController.hiddenVideos.value.size,
+        videoCount = videoController.displayedVideos.value.size + videoController.rawHiddenVideos.value.size,
       )
     }
   }
@@ -311,6 +315,26 @@ class SonvaLibraryViewModel(application: Application) : AndroidViewModel(applica
     if (selected.isEmpty()) return
     viewModelScope.launch { videoController.excludeVideosFromApp(selected) }
   }
+
+  fun setHiddenVideoQuery(query: String) = videoController.setHiddenQuery(query)
+
+  fun cycleHiddenVideoViewMode() = videoController.cycleHiddenViewMode()
+
+  fun setHiddenVideoViewMode(mode: VideoViewMode) = videoController.setHiddenViewMode(mode)
+
+  fun selectHiddenVideoSortField(field: VideoSortField) = videoController.selectHiddenSortField(field)
+
+  fun markHiddenVideoReorderHintShown() = videoController.markHiddenReorderHintShown()
+
+  fun moveHiddenVideoOptimistically(fromIndex: Int, toIndex: Int): List<String>? =
+    videoController.moveHiddenVideoOptimistically(fromIndex, toIndex)
+
+  fun cancelHiddenVideoReorder() = videoController.cancelHiddenVideoReorder()
+
+  suspend fun commitHiddenVideoManualOrder(finalOrderedKeys: List<String>): VideoOrderCommitResult =
+    videoController.commitHiddenVideoManualOrder(finalOrderedKeys)
+
+  fun selectAllHiddenVideos() = videoController.selectAllHiddenVideos()
 
   fun resolveAmbiguousVideoMatch(recordId: String, chosenCandidateUri: String) {
     viewModelScope.launch {
@@ -402,6 +426,16 @@ class SonvaLibraryViewModel(application: Application) : AndroidViewModel(applica
 
   fun createPlaylist(name: String) {
     viewModelScope.launch { prefs.createPlaylist(name) }
+  }
+
+  fun createPlaylistWithTrack(name: String, trackId: String) {
+    viewModelScope.launch {
+      if (trackId.isNotBlank()) {
+        prefs.addTracksToPlaylist(name, listOf(trackId))
+      } else {
+        prefs.createPlaylist(name)
+      }
+    }
   }
 
   fun renamePlaylist(oldName: String, newName: String) {

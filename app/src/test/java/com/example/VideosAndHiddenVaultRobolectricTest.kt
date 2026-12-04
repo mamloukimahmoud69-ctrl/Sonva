@@ -35,7 +35,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w411dp-h915dp")
 class VideosAndHiddenVaultRobolectricTest {
 
   @get:Rule
@@ -256,5 +256,233 @@ class VideosAndHiddenVaultRobolectricTest {
     composeRule.onNodeWithTag("hidden_inaccessible_badge_hv1").assertIsDisplayed()
     composeRule.onNodeWithTag("hidden_grant_access_hv1").assertIsDisplayed()
     assertEquals(0, playedCount)
+  }
+
+  @Test
+  fun `pin card locks LTR keypad geometry across Arabic RTL and English LTR while keeping localized text`() {
+    var language by mutableStateOf(AppLanguage.AR)
+    val lockState = HiddenVaultLockState(
+      isPinConfigured = true,
+      isUnlocked = false,
+      biometricEnabled = true,
+      biometricAvailable = true,
+    )
+
+    composeRule.setContent {
+      SonvaTheme(language = language) {
+        com.example.ui.screens.HiddenVaultAuthGate(
+          lockState = lockState,
+          onVerifyPin = { PinVerifyResult.Success },
+          onSetupPin = { true },
+          onRecoverPinAfterDeviceCredential = { true },
+          onBiometricSucceeded = {},
+          onSetAuthenticatingPrompt = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    // Localized Arabic prompt still renders cleanly
+    composeRule.onNodeWithText("أدخل رمز PIN المكوّن من 6 أرقام").assertIsDisplayed()
+
+    fun assertLtrKeypadOrdering() {
+      val b1 = composeRule.onNodeWithTag("pin_key_1").fetchSemanticsNode().boundsInRoot
+      val b2 = composeRule.onNodeWithTag("pin_key_2").fetchSemanticsNode().boundsInRoot
+      val b3 = composeRule.onNodeWithTag("pin_key_3").fetchSemanticsNode().boundsInRoot
+      val b4 = composeRule.onNodeWithTag("pin_key_4").fetchSemanticsNode().boundsInRoot
+      val b5 = composeRule.onNodeWithTag("pin_key_5").fetchSemanticsNode().boundsInRoot
+      val b6 = composeRule.onNodeWithTag("pin_key_6").fetchSemanticsNode().boundsInRoot
+      val b7 = composeRule.onNodeWithTag("pin_key_7").fetchSemanticsNode().boundsInRoot
+      val b8 = composeRule.onNodeWithTag("pin_key_8").fetchSemanticsNode().boundsInRoot
+      val b9 = composeRule.onNodeWithTag("pin_key_9").fetchSemanticsNode().boundsInRoot
+      val bBio = composeRule.onNodeWithTag("vault_biometric_unlock_btn").fetchSemanticsNode().boundsInRoot
+      val b0 = composeRule.onNodeWithTag("pin_key_0").fetchSemanticsNode().boundsInRoot
+      val bDel = composeRule.onNodeWithTag("pin_key_backspace").fetchSemanticsNode().boundsInRoot
+
+      assertTrue("Row 1 not LTR", b1.left < b2.left && b2.left < b3.left)
+      assertTrue("Row 2 not LTR", b4.left < b5.left && b5.left < b6.left)
+      assertTrue("Row 3 not LTR", b7.left < b8.left && b8.left < b9.left)
+      assertTrue("Row 4 not LTR", bBio.left < b0.left && b0.left < bDel.left)
+      assertTrue("Rows not stacked top-to-bottom", b1.bottom < b4.top && b4.bottom < b7.top && b7.bottom < b0.top)
+    }
+
+    // Verify in Arabic (RTL theme wrapper)
+    assertLtrKeypadOrdering()
+
+    // Switch to English (LTR theme wrapper) and verify identical relative keypad geometry
+    language = AppLanguage.EN
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Enter your 6-digit PIN").assertIsDisplayed()
+    assertLtrKeypadOrdering()
+  }
+
+  @Test
+  fun `pin keypad uses equal square buttons and integrates biometric slot inside grid symmetrically`() {
+    var bioEnabled by mutableStateOf(true)
+    composeRule.setContent {
+      SonvaTheme(language = AppLanguage.AR) {
+        com.example.ui.screens.HiddenVaultAuthGate(
+          lockState = HiddenVaultLockState(
+            isPinConfigured = true,
+            isUnlocked = false,
+            biometricEnabled = bioEnabled,
+            biometricAvailable = true,
+          ),
+          onVerifyPin = { PinVerifyResult.Success },
+          onSetupPin = { true },
+          onRecoverPinAfterDeviceCredential = { true },
+          onBiometricSucceeded = {},
+          onSetAuthenticatingPrompt = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    val keypadBounds = composeRule.onNodeWithTag("vault_pin_keypad").fetchSemanticsNode().boundsInRoot
+    val b1 = composeRule.onNodeWithTag("pin_key_1").fetchSemanticsNode().boundsInRoot
+    val b0Before = composeRule.onNodeWithTag("pin_key_0").fetchSemanticsNode().boundsInRoot
+    val bDelBefore = composeRule.onNodeWithTag("pin_key_backspace").fetchSemanticsNode().boundsInRoot
+    val bBio = composeRule.onNodeWithTag("vault_biometric_unlock_btn").fetchSemanticsNode().boundsInRoot
+
+    // Equal square dimensions on digits, biometric button, and backspace
+    assertEquals(b1.width, b1.height, 1f)
+    assertEquals(b1.width, bBio.width, 1f)
+    assertEquals(b1.height, bBio.height, 1f)
+    assertEquals(b1.width, bDelBefore.width, 1f)
+    assertEquals(b1.height, bDelBefore.height, 1f)
+
+    // Biometric slot sits on exact same row inside keypad grid as 0 and Backspace
+    assertEquals(b0Before.top, bBio.top, 1f)
+    assertEquals(b0Before.bottom, bBio.bottom, 1f)
+    assertEquals(b0Before.top, bDelBefore.top, 1f)
+    assertTrue(bBio.left >= keypadBounds.left - 1f && bBio.bottom <= keypadBounds.bottom + 1f)
+
+    // Disable biometrics -> biometric button disappears without shifting 0 or Backspace
+    bioEnabled = false
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("vault_biometric_unlock_btn").assertDoesNotExist()
+    val bEmptySlot = composeRule.onNodeWithTag("vault_biometric_slot_empty").fetchSemanticsNode().boundsInRoot
+    val b0After = composeRule.onNodeWithTag("pin_key_0").fetchSemanticsNode().boundsInRoot
+    val bDelAfter = composeRule.onNodeWithTag("pin_key_backspace").fetchSemanticsNode().boundsInRoot
+
+    assertEquals(bBio.left, bEmptySlot.left, 1f)
+    assertEquals(bBio.width, bEmptySlot.width, 1f)
+    assertEquals(b0Before.left, b0After.left, 1f)
+    assertEquals(b0Before.top, b0After.top, 1f)
+    assertEquals(bDelBefore.left, bDelAfter.left, 1f)
+    assertEquals(bDelBefore.top, bDelAfter.top, 1f)
+  }
+
+  @Test
+  fun `unlocked hidden videos screen unifies controls, 3 view modes, sort menu, unhide, and single-confirm remove`() {
+    var viewMode by mutableStateOf(VideoViewMode.LIST)
+    var sortSpec by mutableStateOf(VideoSortSpec(VideoSortField.MANUAL_DEFAULT))
+    var query by mutableStateOf("")
+    var selectionMode by mutableStateOf(false)
+    var selectedUris by mutableStateOf<Set<String>>(emptySet())
+    var unhiddenUris: Set<String> = emptySet()
+    var removedUris: Set<String> = emptySet()
+    val videos = sampleVideos()
+
+    composeRule.setContent {
+      SonvaTheme(language = AppLanguage.AR) {
+        HiddenVideosScreen(
+          hiddenVideos = videos,
+          lockState = HiddenVaultLockState(isPinConfigured = true, isUnlocked = true),
+          videoAccessState = VideoAccessState.FULL,
+          selectionMode = selectionMode,
+          selectedUris = selectedUris,
+          query = query,
+          viewMode = viewMode,
+          sortSpec = sortSpec,
+          onBack = {},
+          onGrantPermission = {},
+          onPlayHiddenVideo = {},
+          onUnhideVideos = { unhiddenUris = it; selectionMode = false; selectedUris = emptySet() },
+          onExcludeVideosFromApp = { removedUris = it; selectionMode = false; selectedUris = emptySet() },
+          onEnterSelectionMode = { selectionMode = true },
+          onExitSelectionMode = { selectionMode = false; selectedUris = emptySet() },
+          onToggleSelection = { uri ->
+            selectedUris = if (uri in selectedUris) selectedUris - uri else selectedUris + uri
+          },
+          onSelectAll = { selectedUris = videos.map { it.uri }.toSet() },
+          onQueryChange = { query = it },
+          onCycleViewMode = { viewMode = viewMode.next() },
+          onSelectSortField = { sortSpec = VideoSortSpec(it, it.defaultDirection()) },
+          onVerifyPin = { PinVerifyResult.Success },
+          onSetupPin = { true },
+          onChangePin = { _, _ -> PinChangeResult.Success },
+          onRecoverPinAfterDeviceCredential = { true },
+          onBiometricSucceeded = {},
+          onToggleBiometric = {},
+          onSetAuthenticatingPrompt = {},
+          onLockNow = {},
+          manageFlagSecureLocally = false,
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    // Same 3 top controls
+    composeRule.onNodeWithTag("hidden_search_input").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_sort_manage_button").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_view_switch_button").assertIsDisplayed()
+
+    // Same 3 view modes
+    composeRule.onNodeWithTag("hidden_list_view").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_view_switch_button").performClick()
+    composeRule.waitForIdle()
+    assertEquals(VideoViewMode.GRID_2, viewMode)
+    composeRule.onNodeWithTag("hidden_grid2_view").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("hidden_view_switch_button").performClick()
+    composeRule.waitForIdle()
+    assertEquals(VideoViewMode.GRID_3, viewMode)
+    composeRule.onNodeWithTag("hidden_grid3_view").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("hidden_view_switch_button").performClick()
+    composeRule.waitForIdle()
+    assertEquals(VideoViewMode.LIST, viewMode)
+
+    // Single card menu supports Unhide directly and Remove with single confirmation dialog
+    composeRule.onNodeWithTag("hidden_card_menu_v1").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("hidden_unhide_v1").performClick()
+    composeRule.waitForIdle()
+    assertEquals(setOf("content://media/external/video/media/1"), unhiddenUris)
+
+    composeRule.onNodeWithTag("hidden_card_menu_v2").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("hidden_remove_v2").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_remove_confirm_dialog").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_remove_cancel_btn").performClick()
+    composeRule.waitForIdle()
+    assertTrue(removedUris.isEmpty())
+
+    // Sort & Manage menu has 5 sort options + Select Videos, without duplicate "Hidden Videos" item
+    composeRule.onNodeWithTag("hidden_sort_manage_button").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("hidden_sort_manual").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_sort_date_added").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_sort_title").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_sort_duration").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_sort_size").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_menu_hidden_videos").assertDoesNotExist()
+
+    // Enter multi-select, Select All, and confirm bulk remove dialog
+    composeRule.onNodeWithTag("hidden_menu_select_videos").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("hidden_select_all_btn").performClick()
+    composeRule.waitForIdle()
+    assertEquals(setOf("content://media/external/video/media/1", "content://media/external/video/media/2"), selectedUris)
+
+    composeRule.onNodeWithTag("hidden_unhide_selected_btn").assertIsDisplayed()
+    composeRule.onNodeWithTag("hidden_remove_selected_btn").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("video_remove_confirm_dialog").assertIsDisplayed()
+    composeRule.onNodeWithTag("video_remove_confirm_btn").performClick()
+    composeRule.waitForIdle()
+    assertEquals(setOf("content://media/external/video/media/1", "content://media/external/video/media/2"), removedUris)
   }
 }

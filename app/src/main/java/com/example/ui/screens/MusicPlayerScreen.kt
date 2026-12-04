@@ -12,6 +12,9 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -42,8 +46,6 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
@@ -71,13 +73,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -89,6 +94,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -97,9 +103,11 @@ import com.example.R
 import com.example.data.lyrics.LyricsParser
 import com.example.data.model.AudioTrack
 import com.example.data.model.PlaybackSnapshot
+import com.example.data.model.PlaylistSummary
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.AlbumArtImage
 import com.example.ui.components.GlassCard
+import com.example.ui.components.SonvaConcavePlayPauseButton
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.shareAudioTrack
 import com.example.ui.i18n.LocalSonvaStrings
@@ -126,6 +134,9 @@ fun MusicPlayerScreen(
   onOpenLyrics: (String) -> Unit,
   onOpenEqualizer: () -> Unit,
   onOpenCutter: (String) -> Unit,
+  customPlaylists: List<PlaylistSummary> = emptyList(),
+  favoriteCount: Int = if (playbackState.isFavorite) 1 else 0,
+  onCreatePlaylistWithTrack: ((String, String) -> Unit)? = null,
 ) {
   val track = playbackState.currentTrack
   val strings = LocalSonvaStrings.current
@@ -136,13 +147,39 @@ fun MusicPlayerScreen(
   var showAddToPlaylist by remember { mutableStateOf(false) }
 
   if (track != null && showAddToPlaylist) {
+    val resolvedNames = remember(customPlaylists, customPlaylistNames) {
+      if (customPlaylists.isNotEmpty()) customPlaylists.map { it.name } else customPlaylistNames
+    }
+    val resolvedCounts = remember(customPlaylists) {
+      customPlaylists.associate { it.name to it.tracks.size }
+    }
+    val alreadyInPlaylists = remember(customPlaylists, track.id) {
+      customPlaylists
+        .filter { pl -> pl.tracks.any { it.id == track.id } }
+        .map { it.name }
+        .toSet()
+    }
     AddToPlaylistDialog(
-      playlistNames = customPlaylistNames,
+      playlistNames = resolvedNames,
+      playlistCounts = resolvedCounts,
+      includeFavorites = true,
+      isFavorite = playbackState.isFavorite,
+      favoritesCount = favoriteCount,
+      onSelectFavorites = {
+        if (!playbackState.isFavorite) {
+          onToggleFavorite()
+        }
+      },
+      alreadyInPlaylists = alreadyInPlaylists,
       onDismiss = { showAddToPlaylist = false },
       onSelectPlaylist = { pl -> onAddTrackToPlaylist(pl, track.id) },
       onCreateNewPlaylist = { name ->
-        onCreatePlaylist(name)
-        onAddTrackToPlaylist(name, track.id)
+        if (onCreatePlaylistWithTrack != null) {
+          onCreatePlaylistWithTrack(name, track.id)
+        } else {
+          onCreatePlaylist(name)
+          onAddTrackToPlaylist(name, track.id)
+        }
       },
     )
   }
@@ -204,7 +241,7 @@ fun MusicPlayerScreen(
               Column(modifier = Modifier.weight(1f)) {
                 Text(
                   text = qTrack.displayTitle,
-                  style = MaterialTheme.typography.titleSmall,
+                  style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
                   fontWeight = FontWeight.SemiBold,
                   color = if (isCur) accent else Color.White,
                   maxLines = 1,
@@ -213,7 +250,7 @@ fun MusicPlayerScreen(
                 Spacer(Modifier.height(2.dp))
                 Text(
                   text = qTrack.displayArtist,
-                  style = MaterialTheme.typography.bodySmall,
+                  style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
                   color = Color.White.copy(alpha = 0.65f),
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
@@ -362,158 +399,167 @@ fun MusicPlayerScreen(
         .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
       val isWideLandscape = maxWidth >= 640.dp || maxWidth > maxHeight
+      LaunchedEffect(isWideLandscape) {
+        if (isWideLandscape && showAddToPlaylist) {
+          showAddToPlaylist = false
+        }
+      }
 
       if (!isWideLandscape) {
-        // PORTRAIT FULL PLAYER (matching Screenshots 10 & 11)
-        Column(
-          modifier = Modifier.fillMaxSize(),
-          horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-          PlayerTopBar(
-            isFavorite = playbackState.isFavorite,
-            accent = accent,
-            onClose = onClose,
-            onToggleFavorite = onToggleFavorite,
-            onAddToPlaylist = { showAddToPlaylist = true },
-          )
-
-          Spacer(Modifier.weight(0.35f))
-
-          Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = Color.Black.copy(alpha = 0.25f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-            shadowElevation = 18.dp,
-            modifier = Modifier.size(290.dp),
-          ) {
-            AlbumArtImage(
-              artUri = track.albumArtUri,
-              size = 290.dp,
-              cornerRadius = 24.dp,
-            )
-          }
-
-          Spacer(Modifier.height(22.dp))
-
-          Text(
-            text = track.displayTitle,
-            style = MaterialTheme.typography.headlineSmall,
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            modifier = Modifier
-              .fillMaxWidth()
-              .basicMarquee(),
-          )
-          Spacer(Modifier.height(6.dp))
-          Text(
-            text = track.displayArtist,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.72f),
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-
-          Spacer(Modifier.height(14.dp))
-
-          PlayerInlineSeekRow(
-            positionMs = playbackState.positionMs,
-            durationMs = playbackState.durationMs,
-            accent = accent,
-            onSeekTo = onSeekTo,
-          )
-
-          Spacer(Modifier.height(14.dp))
-
-          // 2-line centered synced lyrics preview directly beneath the slider
+        // PORTRAIT FULL PLAYER (structural LTR lock, natural script directionality for text)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
           Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(14.dp))
-              .clickable { onOpenLyrics(track.id) }
-              .padding(horizontal = 12.dp, vertical = 6.dp)
-              .testTag("player_lyric_preview_pill"),
+              .fillMaxSize()
+              .testTag("player_portrait_layout"),
+            horizontalAlignment = Alignment.CenterHorizontally,
           ) {
-            val firstLine = activeLyricPair.first
-            val secondLine = activeLyricPair.second
-            if (!firstLine.isNullOrBlank()) {
-              Text(
-                text = firstLine,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.88f),
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            PlayerTopBar(
+              isFavorite = playbackState.isFavorite,
+              accent = accent,
+              onClose = onClose,
+              onToggleFavorite = onToggleFavorite,
+              onAddToPlaylist = { showAddToPlaylist = true },
+            )
+
+            Spacer(Modifier.weight(0.35f))
+
+            Surface(
+              shape = RoundedCornerShape(24.dp),
+              color = Color.Black.copy(alpha = 0.25f),
+              border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+              shadowElevation = 18.dp,
+              modifier = Modifier.size(290.dp),
+            ) {
+              AlbumArtImage(
+                artUri = track.albumArtUri,
+                size = 290.dp,
+                cornerRadius = 24.dp,
               )
-              if (!secondLine.isNullOrBlank()) {
-                Spacer(Modifier.height(4.dp))
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            Text(
+              text = track.displayTitle,
+              style = MaterialTheme.typography.headlineSmall.copy(textDirection = TextDirection.Content),
+              color = Color.White,
+              fontWeight = FontWeight.Bold,
+              textAlign = TextAlign.Center,
+              maxLines = 1,
+              modifier = Modifier
+                .fillMaxWidth()
+                .basicMarquee(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+              text = track.displayArtist,
+              style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
+              color = Color.White.copy(alpha = 0.72f),
+              textAlign = TextAlign.Center,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            PlayerInlineSeekRow(
+              positionMs = playbackState.positionMs,
+              durationMs = playbackState.durationMs,
+              accent = accent,
+              onSeekTo = onSeekTo,
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            // 2-line centered synced lyrics preview directly beneath the slider
+            Column(
+              horizontalAlignment = Alignment.CenterHorizontally,
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { onOpenLyrics(track.id) }
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("player_lyric_preview_pill"),
+            ) {
+              val firstLine = activeLyricPair.first
+              val secondLine = activeLyricPair.second
+              if (!firstLine.isNullOrBlank()) {
                 Text(
-                  text = secondLine,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = Color.White.copy(alpha = 0.54f),
+                  text = firstLine,
+                  style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
+                  color = Color.White.copy(alpha = 0.88f),
                   textAlign = TextAlign.Center,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
+                if (!secondLine.isNullOrBlank()) {
+                  Spacer(Modifier.height(4.dp))
+                  Text(
+                    text = secondLine,
+                    style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                    color = Color.White.copy(alpha = 0.54f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              } else {
+                Text(
+                  text = strings.lyrics,
+                  style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                  color = Color.White.copy(alpha = 0.45f),
+                  textAlign = TextAlign.Center,
+                )
               }
-            } else {
-              Text(
-                text = strings.lyrics,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.45f),
-                textAlign = TextAlign.Center,
+            }
+
+            Spacer(Modifier.weight(0.55f))
+
+            PlayerTransportControls(
+              playing = playbackState.playing,
+              shuffleMode = playbackState.shuffleMode,
+              repeatMode = playbackState.repeatMode,
+              accent = accent,
+              onToggleShuffle = onToggleShuffle,
+              onPrevious = onPrevious,
+              onPlayPause = onPlayPause,
+              onNext = onNext,
+              onCycleRepeat = onCycleRepeat,
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            // Clean 3-icon Bottom Dock (Queue | Equalizer | Audio Cutter)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              DockIcon(
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                cd = stringResource(R.string.cd_queue),
+                tag = "player_queue_button",
+                tint = Color.White.copy(alpha = 0.72f),
+                onClick = { showQueueSheet = true },
+              )
+              DockIcon(
+                icon = Icons.Rounded.GraphicEq,
+                cd = stringResource(R.string.cd_equalizer),
+                tag = "player_eq_button",
+                tint = Color.White.copy(alpha = 0.88f),
+                onClick = onOpenEqualizer,
+              )
+              DockIcon(
+                icon = Icons.Rounded.ContentCut,
+                cd = stringResource(R.string.cd_cutter),
+                tag = "player_cutter_button",
+                tint = Color.White.copy(alpha = 0.72f),
+                onClick = { onOpenCutter(track.id) },
               )
             }
-          }
-
-          Spacer(Modifier.weight(0.55f))
-
-          PlayerTransportControls(
-            playing = playbackState.playing,
-            shuffleMode = playbackState.shuffleMode,
-            repeatMode = playbackState.repeatMode,
-            accent = accent,
-            onToggleShuffle = onToggleShuffle,
-            onPrevious = onPrevious,
-            onPlayPause = onPlayPause,
-            onNext = onNext,
-            onCycleRepeat = onCycleRepeat,
-          )
-
-          Spacer(Modifier.height(16.dp))
-
-          // Clean 3-icon Bottom Dock (Queue | Equalizer | Audio Cutter)
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            DockIcon(
-              icon = Icons.AutoMirrored.Rounded.QueueMusic,
-              cd = stringResource(R.string.cd_queue),
-              tag = "player_queue_button",
-              tint = Color.White.copy(alpha = 0.72f),
-              onClick = { showQueueSheet = true },
-            )
-            DockIcon(
-              icon = Icons.Rounded.GraphicEq,
-              cd = stringResource(R.string.cd_equalizer),
-              tag = "player_eq_button",
-              tint = Color.White.copy(alpha = 0.88f),
-              onClick = onOpenEqualizer,
-            )
-            DockIcon(
-              icon = Icons.Rounded.ContentCut,
-              cd = stringResource(R.string.cd_cutter),
-              tag = "player_cutter_button",
-              tint = Color.White.copy(alpha = 0.72f),
-              onClick = { onOpenCutter(track.id) },
-            )
           }
         }
       } else {
@@ -543,7 +589,9 @@ fun MusicPlayerScreen(
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
           Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+              .fillMaxSize()
+              .testTag("player_landscape_layout"),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -551,7 +599,8 @@ fun MusicPlayerScreen(
             Column(
               modifier = Modifier
                 .weight(0.29f)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .testTag("player_art_controls_pane"),
               horizontalAlignment = Alignment.CenterHorizontally,
               verticalArrangement = Arrangement.Center,
             ) {
@@ -595,7 +644,7 @@ fun MusicPlayerScreen(
                   IconButton(
                     onClick = onPrevious,
                     modifier = Modifier
-                      .size(44.dp)
+                      .size(48.dp)
                       .testTag("player_prev_button"),
                   ) {
                     Icon(
@@ -606,28 +655,19 @@ fun MusicPlayerScreen(
                     )
                   }
 
-                  Box(
-                    modifier = Modifier
-                      .size(50.dp)
-                      .clip(CircleShape)
-                      .background(Color.Black.copy(alpha = 0.72f))
-                      .border(1.5.dp, accent, CircleShape)
-                      .clickable(onClick = onPlayPause)
-                      .testTag("player_play_pause_button"),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Icon(
-                      imageVector = if (playbackState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                      contentDescription = stringResource(R.string.cd_play_pause),
-                      tint = accent,
-                      modifier = Modifier.size(26.dp),
-                    )
-                  }
+                  SonvaConcavePlayPauseButton(
+                    playing = playbackState.playing,
+                    onClick = onPlayPause,
+                    size = 50.dp,
+                    iconSize = 26.dp,
+                    accent = accent,
+                    testTag = "player_play_pause_button",
+                  )
 
                   IconButton(
                     onClick = onNext,
                     modifier = Modifier
-                      .size(44.dp)
+                      .size(48.dp)
                       .testTag("player_next_button"),
                   ) {
                     Icon(
@@ -644,7 +684,7 @@ fun MusicPlayerScreen(
 
               Text(
                 text = track.displayArtist,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
                 fontWeight = FontWeight.Bold,
                 color = accent,
                 textAlign = TextAlign.Center,
@@ -655,7 +695,7 @@ fun MusicPlayerScreen(
               Spacer(Modifier.height(3.dp))
               Text(
                 text = track.displayTitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
                 color = Color.White.copy(alpha = 0.78f),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
@@ -665,17 +705,18 @@ fun MusicPlayerScreen(
               )
             }
 
-            // CENTER PANE: Scrollable Curved Queue List + Subtle Right Curved Arc with Accent Dot
+            // CENTER PANE: Scrollable Curved Queue List + Luminous Gold Curved Divider bowing toward Right Pane
             Box(
               modifier = Modifier
                 .weight(0.37f)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .testTag("player_queue_pane"),
             ) {
               LazyColumn(
                 state = queueListState,
                 modifier = Modifier
                   .fillMaxSize()
-                  .padding(end = 16.dp),
+                  .padding(end = 18.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
@@ -712,7 +753,7 @@ fun MusicPlayerScreen(
                       Column(modifier = Modifier.weight(1f)) {
                         Text(
                           text = qTrack.displayTitle,
-                          style = MaterialTheme.typography.bodyMedium,
+                          style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                           fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
                           color = Color.White,
                           maxLines = 1,
@@ -730,40 +771,104 @@ fun MusicPlayerScreen(
                 }
               }
 
-              // Signature curved arc line + glowing center dot along the right edge of the queue
+              // Luminous metallic Gold curved divider bowing toward Region 1 (Lyrics, SeekBar & Controls)
               Canvas(
                 modifier = Modifier
                   .align(Alignment.CenterEnd)
-                  .width(14.dp)
+                  .width(18.dp)
                   .fillMaxHeight()
-                  .padding(vertical = 10.dp),
+                  .padding(vertical = 8.dp)
+                  .testTag("landscape_gold_curved_divider"),
               ) {
-                val startX = 2.dp.toPx()
-                val apexX = size.width - 3.dp.toPx()
-                val midY = size.height / 2f
+                val geom = computeGoldDividerGeometry(
+                  widthPx = size.width,
+                  heightPx = size.height,
+                  startInsetPx = 3.dp.toPx(),
+                  endInsetPx = 2.dp.toPx(),
+                )
                 val arcPath = Path().apply {
-                  moveTo(startX, 0f)
-                  quadraticTo(apexX, midY, startX, size.height)
+                  moveTo(geom.startX, 0f)
+                  quadraticTo(geom.ctrlX, geom.midY, geom.startX, size.height)
                 }
+
+                // Soft outer ambient golden glow
                 drawPath(
                   path = arcPath,
-                  color = accent.copy(alpha = 0.35f),
-                  style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round),
+                  brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                      0.00f to Color.Transparent,
+                      0.25f to Color(0xFFF6C453).copy(alpha = 0.08f),
+                      0.50f to Color(0xFFFFD875).copy(alpha = 0.16f),
+                      0.75f to Color(0xFFF6C453).copy(alpha = 0.08f),
+                      1.00f to Color.Transparent,
+                    ),
+                  ),
+                  style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
                 )
-                val dotX = (startX + apexX) / 2f + 1.5.dp.toPx()
+
+                // Inner warm golden glow
+                drawPath(
+                  path = arcPath,
+                  brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                      0.00f to Color.Transparent,
+                      0.20f to Color(0xFFF6C453).copy(alpha = 0.22f),
+                      0.50f to Color(0xFFFFDF8E).copy(alpha = 0.34f),
+                      0.80f to Color(0xFFF6C453).copy(alpha = 0.22f),
+                      1.00f to Color.Transparent,
+                    ),
+                  ),
+                  style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
+                )
+
+                // Crisp metallic gold arc core
+                drawPath(
+                  path = arcPath,
+                  brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                      0.00f to Color(0xFFC88A2B).copy(alpha = 0.18f),
+                      0.18f to Color(0xFFE5B14B).copy(alpha = 0.80f),
+                      0.50f to Color(0xFFFFE6A1),
+                      0.82f to Color(0xFFE5B14B).copy(alpha = 0.80f),
+                      1.00f to Color(0xFFC88A2B).copy(alpha = 0.18f),
+                    ),
+                  ),
+                  style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
+                )
+
+                // Luminous gold center bead on exact Bezier apex
+                val dotCenter = Offset(geom.apexX, geom.midY)
                 drawCircle(
-                  color = accent,
-                  radius = 3.5.dp.toPx(),
-                  center = Offset(dotX, midY),
+                  brush = Brush.radialGradient(
+                    colors = listOf(
+                      Color(0xFFFFE6A1).copy(alpha = 0.45f),
+                      Color(0xFFF6C453).copy(alpha = 0.16f),
+                      Color.Transparent,
+                    ),
+                    center = dotCenter,
+                    radius = 8.dp.toPx(),
+                  ),
+                  radius = 8.dp.toPx(),
+                  center = dotCenter,
+                )
+                drawCircle(
+                  brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFFFFF5CC), Color(0xFFE7B348), Color(0xFFC88A2B)),
+                    center = Offset(geom.apexX - 0.6.dp.toPx(), geom.midY - 0.6.dp.toPx()),
+                    radius = 3.6.dp.toPx(),
+                  ),
+                  radius = 3.2.dp.toPx(),
+                  center = dotCenter,
                 )
               }
             }
 
-            // RIGHT PANE: Dark Rounded Lyrics Card + Seek Slider & Times + Repeat/Heart/Shuffle Row
+            // RIGHT PANE (Region 1): Dark Rounded Lyrics Card + Slim Seek Bar & Times + Repeat/Heart/Shuffle Row
             Column(
               modifier = Modifier
                 .weight(0.34f)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .testTag("player_lyrics_seek_pane"),
               verticalArrangement = Arrangement.SpaceBetween,
             ) {
               Surface(
@@ -788,7 +893,8 @@ fun MusicPlayerScreen(
                       val isActive = idx == activeLyricIdx
                       Text(
                         text = line.text,
-                        style = if (isActive) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+                        style = (if (isActive) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium)
+                          .copy(textDirection = TextDirection.Content),
                         fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                         color = if (isActive) Color.White else Color.White.copy(alpha = 0.52f),
                         textAlign = TextAlign.Center,
@@ -805,7 +911,7 @@ fun MusicPlayerScreen(
                   ) {
                     Text(
                       text = strings.lyrics,
-                      style = MaterialTheme.typography.bodyMedium,
+                      style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
                       color = Color.White.copy(alpha = 0.50f),
                       textAlign = TextAlign.Center,
                     )
@@ -813,22 +919,16 @@ fun MusicPlayerScreen(
                 }
               }
 
-              Spacer(Modifier.height(8.dp))
+              Spacer(Modifier.height(2.dp))
 
               val dur = playbackState.durationMs.coerceAtLeast(1L)
               val pos = playbackState.positionMs.coerceIn(0L, dur)
-              Slider(
-                value = pos.toFloat() / dur.toFloat(),
-                onValueChange = { frac -> onSeekTo((frac * dur).toLong()) },
-                colors = SliderDefaults.colors(
-                  thumbColor = accent,
-                  activeTrackColor = accent,
-                  inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                ),
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .height(28.dp)
-                  .testTag("player_seek_slider"),
+              SonvaSlimSeekBar(
+                positionMs = pos,
+                durationMs = dur,
+                accent = accent,
+                onSeekTo = onSeekTo,
+                modifier = Modifier.fillMaxWidth(),
               )
 
               Row(
@@ -841,11 +941,13 @@ fun MusicPlayerScreen(
                   text = formatDurationMs(pos),
                   style = MaterialTheme.typography.labelMedium,
                   color = Color.White.copy(alpha = 0.72f),
+                  modifier = Modifier.testTag("player_elapsed_time"),
                 )
                 Text(
                   text = formatDurationMs(dur),
                   style = MaterialTheme.typography.labelMedium,
                   color = Color.White.copy(alpha = 0.72f),
+                  modifier = Modifier.testTag("player_total_time"),
                 )
               }
 
@@ -973,32 +1075,139 @@ private fun PlayerInlineSeekRow(
 ) {
   val dur = durationMs.coerceAtLeast(1L)
   val pos = positionMs.coerceIn(0L, dur)
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Text(
-      text = formatDurationMs(pos),
-      style = MaterialTheme.typography.labelMedium,
-      color = Color.White.copy(alpha = 0.78f),
-    )
+  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("player_seek_row"),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = formatDurationMs(pos),
+        style = MaterialTheme.typography.labelMedium,
+        color = Color.White.copy(alpha = 0.78f),
+        modifier = Modifier.testTag("player_elapsed_time"),
+      )
+      SonvaSlimSeekBar(
+        positionMs = pos,
+        durationMs = dur,
+        accent = accent,
+        onSeekTo = onSeekTo,
+        modifier = Modifier
+          .weight(1f)
+          .padding(horizontal = 12.dp),
+      )
+      Text(
+        text = formatDurationMs(dur),
+        style = MaterialTheme.typography.labelMedium,
+        color = Color.White.copy(alpha = 0.78f),
+        modifier = Modifier.testTag("player_total_time"),
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SonvaSlimSeekBar(
+  positionMs: Long,
+  durationMs: Long,
+  accent: Color,
+  onSeekTo: (Long) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val dur = durationMs.coerceAtLeast(1L)
+  val pos = positionMs.coerceIn(0L, dur)
+  val interactionSource = remember { MutableInteractionSource() }
+  val isDragged by interactionSource.collectIsDraggedAsState()
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val isInteracting = isDragged || isPressed
+
+  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Slider(
       value = pos.toFloat() / dur.toFloat(),
       onValueChange = { frac -> onSeekTo((frac * dur).toLong()) },
+      interactionSource = interactionSource,
       colors = SliderDefaults.colors(
         thumbColor = accent,
         activeTrackColor = accent,
-        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+        inactiveTrackColor = Color.White.copy(alpha = 0.16f),
       ),
-      modifier = Modifier
-        .weight(1f)
-        .padding(horizontal = 8.dp)
+      thumb = {
+        Box(
+          modifier = Modifier
+            .width(18.dp)
+            .height(48.dp),
+          contentAlignment = Alignment.Center,
+        ) {
+          Box(
+            modifier = Modifier
+              .size(18.dp)
+              .testTag("player_seek_thumb"),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (isInteracting) {
+              Box(
+                modifier = Modifier
+                  .size(18.dp)
+                  .clip(CircleShape)
+                  .background(accent.copy(alpha = 0.28f)),
+              )
+            }
+            Box(
+              modifier = Modifier
+                .size(if (isInteracting) 12.dp else 10.dp)
+                .clip(CircleShape)
+                .background(lerp(accent, Color.White, 0.18f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+            )
+          }
+        }
+      },
+      track = { sliderState ->
+        val rangeSpan = sliderState.valueRange.endInclusive - sliderState.valueRange.start
+        val activeFraction = if (rangeSpan > 0f) {
+          ((sliderState.value - sliderState.valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+        } else 0f
+
+        Canvas(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(2.8.dp)
+            .testTag("player_seek_track"),
+        ) {
+          val trackH = size.height
+          val corner = CornerRadius(trackH / 2f, trackH / 2f)
+          // Quiet, translucent remaining track
+          drawRoundRect(
+            color = Color.White.copy(alpha = 0.16f),
+            topLeft = Offset.Zero,
+            size = Size(size.width, trackH),
+            cornerRadius = corner,
+          )
+          // Elapsed track preserving accent gradient
+          val activeW = (size.width * activeFraction).coerceIn(0f, size.width)
+          if (activeW > 0f) {
+            drawRoundRect(
+              brush = Brush.horizontalGradient(
+                colors = listOf(
+                  accent.copy(alpha = 0.80f),
+                  accent,
+                  lerp(accent, Color.White, 0.25f),
+                ),
+                startX = 0f,
+                endX = activeW.coerceAtLeast(1f),
+              ),
+              topLeft = Offset.Zero,
+              size = Size(activeW, trackH),
+              cornerRadius = corner,
+            )
+          }
+        }
+      },
+      modifier = modifier
+        .heightIn(min = 48.dp)
         .testTag("player_seek_slider"),
-    )
-    Text(
-      text = formatDurationMs(dur),
-      style = MaterialTheme.typography.labelMedium,
-      color = Color.White.copy(alpha = 0.78f),
     )
   }
 }
@@ -1041,22 +1250,14 @@ private fun PlayerTransportControls(
         modifier = Modifier.size(34.dp),
       )
     }
-    Box(
-      modifier = Modifier
-        .size(68.dp)
-        .clip(CircleShape)
-        .background(accent)
-        .clickable(onClick = onPlayPause)
-        .testTag("player_play_pause_button"),
-      contentAlignment = Alignment.Center,
-    ) {
-      Icon(
-        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-        contentDescription = stringResource(R.string.cd_play_pause),
-        tint = Color(0xFF0A0D14),
-        modifier = Modifier.size(34.dp),
-      )
-    }
+    SonvaConcavePlayPauseButton(
+      playing = playing,
+      onClick = onPlayPause,
+      size = 68.dp,
+      iconSize = 34.dp,
+      accent = accent,
+      testTag = "player_play_pause_button",
+    )
     IconButton(
       onClick = onNext,
       modifier = Modifier.size(54.dp).testTag("player_next_button"),
@@ -1096,3 +1297,29 @@ private fun DockIcon(
     Icon(icon, contentDescription = cd, tint = tint, modifier = Modifier.size(26.dp))
   }
 }
+
+internal data class GoldDividerGeometry(
+  val startX: Float,
+  val ctrlX: Float,
+  val apexX: Float,
+  val midY: Float,
+)
+
+internal fun computeGoldDividerGeometry(
+  widthPx: Float,
+  heightPx: Float,
+  startInsetPx: Float,
+  endInsetPx: Float,
+): GoldDividerGeometry {
+  val startX = startInsetPx.coerceAtMost(widthPx * 0.4f)
+  val ctrlX = (widthPx - endInsetPx).coerceAtLeast(startX + 1f)
+  val apexX = (startX + ctrlX) / 2f
+  val midY = heightPx / 2f
+  return GoldDividerGeometry(
+    startX = startX,
+    ctrlX = ctrlX,
+    apexX = apexX,
+    midY = midY,
+  )
+}
+

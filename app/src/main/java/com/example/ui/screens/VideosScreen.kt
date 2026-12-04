@@ -96,6 +96,71 @@ fun VideosScreen(
   onOpenHiddenVideos: () -> Unit = {},
   onResolveAmbiguousMatch: (recordId: String, chosenUri: String) -> Unit = { _, _ -> },
 ) {
+  VideoLibraryCollectionContent(
+    videos = videos,
+    query = query,
+    videoAccessState = videoAccessState,
+    viewMode = viewMode,
+    sortSpec = sortSpec,
+    reorderHintShown = reorderHintShown,
+    selectionMode = selectionMode,
+    selectedUris = selectedUris,
+    ambiguousMatches = ambiguousMatches,
+    isHiddenVault = false,
+    testTagPrefix = "video",
+    onGrantPermission = onGrantPermission,
+    onQueryChange = onQueryChange,
+    onVideoClick = onVideoClick,
+    onCycleViewMode = onCycleViewMode,
+    onSelectSortField = onSelectSortField,
+    onMarkReorderHintShown = onMarkReorderHintShown,
+    onMoveVideoOptimistically = onMoveVideoOptimistically,
+    onCancelVideoReorder = onCancelVideoReorder,
+    onCommitVideoOrder = onCommitVideoOrder,
+    onEnterSelectionMode = onEnterSelectionMode,
+    onExitSelectionMode = onExitSelectionMode,
+    onToggleVideoSelection = onToggleVideoSelection,
+    onSelectAllVideos = onSelectAllVideos,
+    onHideSelectedVideos = onHideSelectedVideos,
+    onExcludeUrisFromApp = { onExcludeSelectedVideos() },
+    onOpenHiddenVideos = onOpenHiddenVideos,
+    onResolveAmbiguousMatch = onResolveAmbiguousMatch,
+  )
+}
+
+@Composable
+fun VideoLibraryCollectionContent(
+  videos: List<VideoItem>,
+  query: String,
+  videoAccessState: VideoAccessState,
+  viewMode: VideoViewMode,
+  sortSpec: VideoSortSpec,
+  reorderHintShown: Boolean,
+  selectionMode: Boolean,
+  selectedUris: Set<String>,
+  ambiguousMatches: List<AmbiguousVideoMatch> = emptyList(),
+  isHiddenVault: Boolean = false,
+  testTagPrefix: String = if (isHiddenVault) "hidden" else "video",
+  onGrantPermission: () -> Unit,
+  onQueryChange: (String) -> Unit,
+  onVideoClick: (VideoItem) -> Unit,
+  onCycleViewMode: () -> Unit,
+  onSelectSortField: (VideoSortField) -> Unit,
+  onMarkReorderHintShown: () -> Unit,
+  onMoveVideoOptimistically: ((Int, Int) -> List<String>?)?,
+  onCancelVideoReorder: () -> Unit,
+  onCommitVideoOrder: (suspend (List<String>) -> VideoOrderCommitResult)?,
+  onEnterSelectionMode: () -> Unit,
+  onExitSelectionMode: () -> Unit,
+  onToggleVideoSelection: (String) -> Unit,
+  onSelectAllVideos: () -> Unit,
+  onHideSelectedVideos: () -> Unit = {},
+  onUnhideVideos: (Set<String>) -> Unit = {},
+  onExcludeUrisFromApp: (Set<String>) -> Unit = {},
+  onOpenHiddenVideos: (() -> Unit)? = null,
+  onResolveAmbiguousMatch: (recordId: String, chosenUri: String) -> Unit = { _, _ -> },
+  modifier: Modifier = Modifier,
+) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
   val accent = MaterialTheme.colorScheme.primary
@@ -104,22 +169,24 @@ fun VideosScreen(
   val haptic = LocalHapticFeedback.current
   val scope = rememberCoroutineScope()
 
-  var showRemoveConfirmDialog by remember { mutableStateOf(false) }
+  var pendingRemoveUris by remember { mutableStateOf<Set<String>?>(null) }
   var activeAmbiguousDialogMatch by remember { mutableStateOf<AmbiguousVideoMatch?>(null) }
 
   BackHandler(enabled = selectionMode) {
     onExitSelectionMode()
   }
 
-  if (showRemoveConfirmDialog && selectedUris.isNotEmpty()) {
-    RemoveFromAppConfirmationDialog(
-      count = selectedUris.size,
-      onCancel = { showRemoveConfirmDialog = false }, // Preserves selection state
-      onConfirm = {
-        showRemoveConfirmDialog = false
-        onExcludeSelectedVideos()
-      },
-    )
+  pendingRemoveUris?.let { targets ->
+    if (targets.isNotEmpty()) {
+      RemoveFromAppConfirmationDialog(
+        count = targets.size,
+        onCancel = { pendingRemoveUris = null }, // Preserves selection state
+        onConfirm = {
+          pendingRemoveUris = null
+          onExcludeUrisFromApp(targets)
+        },
+      )
+    }
   }
 
   activeAmbiguousDialogMatch?.let { match ->
@@ -144,12 +211,16 @@ fun VideosScreen(
   val autoScrollThresholdPx = with(density) { 64.dp.toPx() }
   val maxAutoScrollStepPx = with(density) { 16.dp.toPx() }
 
+  val listViewTag = if (testTagPrefix == "video") "videos_list_view" else "${testTagPrefix}_list_view"
+  val grid2ViewTag = if (testTagPrefix == "video") "videos_grid2_view" else "${testTagPrefix}_grid2_view"
+  val grid3ViewTag = if (testTagPrefix == "video") "videos_grid3_view" else "${testTagPrefix}_grid3_view"
+
   Column(
-    modifier = Modifier
+    modifier = modifier
       .fillMaxSize()
       .padding(horizontal = 14.dp, vertical = 12.dp),
   ) {
-    // Strictly 3 elements in the top control row below tabs
+    // Strictly 3 elements in the top control row
     VideosTopControlRow(
       query = query,
       viewMode = viewMode,
@@ -159,6 +230,7 @@ fun VideosScreen(
       onEnterSelectionMode = onEnterSelectionMode,
       onOpenHiddenVideos = onOpenHiddenVideos,
       onCycleViewMode = onCycleViewMode,
+      testTagPrefix = testTagPrefix,
     )
 
     Spacer(Modifier.height(8.dp))
@@ -170,15 +242,27 @@ fun VideosScreen(
         onHideSelected = onHideSelectedVideos,
         onRemoveFromAppClick = {
           if (selectedUris.isNotEmpty()) {
-            showRemoveConfirmDialog = true
+            pendingRemoveUris = selectedUris
           }
         },
         onClose = onExitSelectionMode,
+        isHiddenVault = isHiddenVault,
+        onUnhideSelected = {
+          if (selectedUris.isNotEmpty()) {
+            onUnhideVideos(selectedUris)
+          }
+        },
+        testTagPrefix = testTagPrefix,
       )
       Spacer(Modifier.height(8.dp))
     }
 
-    if (videoAccessState == VideoAccessState.PARTIAL) {
+    val showPartialBanner = if (isHiddenVault) {
+      videoAccessState != VideoAccessState.FULL
+    } else {
+      videoAccessState == VideoAccessState.PARTIAL
+    }
+    if (showPartialBanner) {
       VideoPartialAccessBanner(onExpandAccess = onGrantPermission)
       Spacer(Modifier.height(8.dp))
     }
@@ -222,11 +306,14 @@ fun VideosScreen(
       !reorderHintShown &&
       videos.size >= 2
     ) {
-      VideoReorderHintBanner(onDismiss = onMarkReorderHintShown)
+      VideoReorderHintBanner(
+        onDismiss = onMarkReorderHintShown,
+        testTagPrefix = testTagPrefix,
+      )
       Spacer(Modifier.height(8.dp))
     }
 
-    if (videoAccessState == VideoAccessState.DENIED && videos.isEmpty()) {
+    if (!isHiddenVault && videoAccessState == VideoAccessState.DENIED && videos.isEmpty()) {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         GlassCard(modifier = Modifier.fillMaxWidth()) {
           Column(
@@ -254,7 +341,12 @@ fun VideosScreen(
 
     if (videos.isEmpty()) {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(strings.noVideosFound, style = MaterialTheme.typography.bodyLarge, color = glass.textSecondary)
+        Text(
+          text = if (isHiddenVault && query.isBlank()) strings.hiddenVaultEmpty else strings.noVideosFound,
+          style = MaterialTheme.typography.bodyLarge,
+          color = glass.textSecondary,
+          modifier = Modifier.testTag(if (isHiddenVault) "hidden_vault_empty_text" else "videos_empty_text"),
+        )
       }
       return
     }
@@ -293,7 +385,7 @@ fun VideosScreen(
           state = listState,
           modifier = Modifier
             .fillMaxSize()
-            .testTag("videos_list_view")
+            .testTag(listViewTag)
             .onGloballyPositioned { dragState.updateListCoordinates(it) }
             .pointerInput(dragState) {
               awaitPointerEventScope {
@@ -344,7 +436,7 @@ fun VideosScreen(
                 if (dragState.isClickBlocked) return@VideoListItemCard
                 if (selectionMode) {
                   onToggleVideoSelection(video.uri)
-                } else {
+                } else if (video.isAccessible) {
                   onVideoClick(video)
                 }
               },
@@ -352,6 +444,14 @@ fun VideosScreen(
               onSharePositioned = { coords ->
                 dragState.updateExcludedControlBounds(video.identityKey, coords)
               },
+              isHiddenVaultCard = isHiddenVault,
+              onExpandAccess = if (isHiddenVault) onGrantPermission else null,
+              onUnhideSingle = if (isHiddenVault) {
+                { onUnhideVideos(setOf(video.uri)) }
+              } else null,
+              onRemoveSingleFromApp = if (isHiddenVault) {
+                { pendingRemoveUris = setOf(video.uri) }
+              } else null,
               modifier = Modifier
                 .zIndex(if (isDraggingThis) 10f else 0f)
                 .graphicsLayer {
@@ -401,7 +501,7 @@ fun VideosScreen(
           state = gridState,
           modifier = Modifier
             .fillMaxSize()
-            .testTag(if (columnsCount == 2) "videos_grid2_view" else "videos_grid3_view")
+            .testTag(if (columnsCount == 2) grid2ViewTag else grid3ViewTag)
             .onGloballyPositioned { dragState.updateGridCoordinates(it) }
             .pointerInput(dragState) {
               awaitPointerEventScope {
@@ -453,7 +553,7 @@ fun VideosScreen(
                 if (dragState.isClickBlocked) return@VideoGridItemCard
                 if (selectionMode) {
                   onToggleVideoSelection(video.uri)
-                } else {
+                } else if (video.isAccessible) {
                   onVideoClick(video)
                 }
               },
@@ -461,6 +561,14 @@ fun VideosScreen(
               onSharePositioned = { coords ->
                 dragState.updateExcludedControlBounds(video.identityKey, coords)
               },
+              isHiddenVaultCard = isHiddenVault,
+              onExpandAccess = if (isHiddenVault) onGrantPermission else null,
+              onUnhideSingle = if (isHiddenVault) {
+                { onUnhideVideos(setOf(video.uri)) }
+              } else null,
+              onRemoveSingleFromApp = if (isHiddenVault) {
+                { pendingRemoveUris = setOf(video.uri) }
+              } else null,
               modifier = Modifier
                 .zIndex(if (isDraggingThis) 10f else 0f)
                 .graphicsLayer {

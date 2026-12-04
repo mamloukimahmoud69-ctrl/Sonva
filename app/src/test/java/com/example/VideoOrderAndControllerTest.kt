@@ -232,9 +232,11 @@ class VideoOrderAndControllerTest {
       accessState = VideoAccessState.PARTIAL,
     )
     advanceUntilIdle()
-    assertEquals(1, controller.hiddenVideos.value.size)
-    assertFalse(controller.hiddenVideos.value.first().isAccessible)
-    assertFalse(controller.canPlayHiddenVideo(controller.hiddenVideos.value.first()))
+    assertFalse(controller.rawHiddenVideos.value.first().isAccessible)
+    val restrictedHidden = controller.hiddenVideos.first { it.size == 1 && !it.first().isAccessible }
+    assertEquals(1, restrictedHidden.size)
+    assertFalse(restrictedHidden.first().isAccessible)
+    assertFalse(controller.canPlayHiddenVideo(restrictedHidden.first()))
 
     // Restore permission -> hidden video 2 accessible & playable again
     readableUris = setOf(vid("1").uri, vid("2").uri, vid("3").uri)
@@ -245,8 +247,9 @@ class VideoOrderAndControllerTest {
       accessState = VideoAccessState.FULL,
     )
     advanceUntilIdle()
-    assertTrue(controller.hiddenVideos.value.first().isAccessible)
-    assertTrue(controller.canPlayHiddenVideo(controller.hiddenVideos.value.first()))
+    val restoredHidden = controller.hiddenVideos.first { it.size == 1 && it.first().isAccessible }
+    assertTrue(restoredHidden.first().isAccessible)
+    assertTrue(controller.canPlayHiddenVideo(restoredHidden.first()))
 
     // PIN Setup, Unlock, Lifecycle immunity
     assertTrue(controller.setupPin("654321"))
@@ -294,5 +297,115 @@ class VideoOrderAndControllerTest {
       filterAndSort = SonvaLibraryViewModel::filterAndSortTracks,
     )
     assertEquals(listOf("s2", "s1"), musicDisplayed.map { it.id })
+  }
+
+  @Test
+  fun `hidden vault query, view mode, sort, manual order, unhide, and exclude stay isolated from normal videos and music`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val storeFile = tempFolder.newFile("sonva_hidden_iso.preferences_pb")
+    val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { storeFile }
+    val repo = UserPreferencesRepository.createForTesting(context, dataStore)
+
+    // Pre-populate Music preferences
+    repo.saveAllTracksOrder(listOf("m2", "m1"))
+    repo.createPlaylist("Gym")
+    repo.addTracksToPlaylist("Gym", listOf("m1", "m2"))
+    repo.syncFavorites(setOf("m2"))
+
+    val scanned = listOf(
+      vid("1", title = "Alpha", dateAdded = 100L),
+      vid("2", title = "Delta", dateAdded = 200L),
+      vid("3", title = "Bravo", dateAdded = 300L),
+      vid("4", title = "Charlie", dateAdded = 400L),
+    )
+    val controller = VideoLibraryController(
+      context = context,
+      prefs = repo,
+      scope = backgroundScope,
+      sealer = SimpleTestSealer(),
+      biometricAvailableProvider = { true },
+      hashCalculator = { uri -> "sha_of_$uri" },
+      uriAccessibilityChecker = { true },
+    )
+    controller.applyExternalScanForTesting(
+      scannedVideos = scanned,
+      connectedVolumes = setOf("external_primary"),
+      fullReconciledVolumes = setOf("external_primary"),
+      accessState = VideoAccessState.FULL,
+    )
+    advanceUntilIdle()
+
+    // Customize Normal Videos viewMode, manual order, and sortSpec
+    controller.cycleViewMode() // LIST -> GRID_2
+    val normalMoved = controller.moveVideoOptimistically(0, 1)!!
+    assertTrue(controller.commitVideoManualOrder(normalMoved) is VideoOrderCommitResult.Saved)
+    advanceUntilIdle()
+    controller.selectSortField(VideoSortField.DURATION)
+    advanceUntilIdle()
+
+    // Hide 3 videos into Hidden Vault
+    controller.hideVideos(setOf(vid("2").uri, vid("3").uri, vid("4").uri))
+    assertEquals(listOf("1"), controller.displayedVideos.first { it.size == 1 }.map { it.id })
+    assertEquals(setOf("2", "3", "4"), controller.hiddenVideos.first { it.size == 3 }.map { it.id }.toSet())
+
+    // Hidden ViewMode cycles independently from Normal Videos (GRID_2 stays GRID_2)
+    assertEquals(VideoViewMode.LIST, controller.hiddenViewMode.value)
+    controller.cycleHiddenViewMode()
+    controller.cycleHiddenViewMode()
+    assertEquals(VideoViewMode.GRID_3, controller.hiddenViewMode.value)
+    assertEquals(VideoViewMode.GRID_2, controller.videoViewMode.value)
+
+    // Hidden Sort changes independently from Normal Videos
+    controller.selectHiddenSortField(VideoSortField.TITLE)
+    assertEquals(VideoSortField.TITLE, controller.hiddenSortSpec.value.field)
+    assertEquals(listOf("3", "4", "2"), controller.hiddenVideos.first { it.map { v -> v.id } == listOf("3", "4", "2") }.map { it.id })
+    assertEquals(VideoSortField.DURATION, controller.videoSortSpec.value.field)
+
+    // Hidden Manual Order changes independently from Normal Videos & Music
+    controller.selectHiddenSortField(VideoSortField.MANUAL_DEFAULT)
+    val beforeHiddenIds = controller.hiddenVideos.first { it.size == 3 }.map { it.id }
+    val hiddenMoved = controller.moveHiddenVideoOptimistically(2, 0)!!
+    assertTrue(controller.commitHiddenVideoManualOrder(hiddenMoved) is VideoOrderCommitResult.Saved)
+    advanceUntilIdle()
+    assertEquals(hiddenMoved, repo.hiddenVideoManualOrderFlow.first())
+    assertEquals(beforeHiddenIds.last(), controller.hiddenVideos.first { it.firstOrNull()?.id == beforeHiddenIds.last() }.first().id)
+    assertEquals(normalMoved, repo.videoManualOrderFlow.first())
+    assertEquals(listOf("m2", "m1"), repo.allTracksCustomOrderFlow.first())
+
+    // Hidden Query filters hiddenVideos only and Select All respects filtered hidden list
+    controller.setHiddenQuery("Bravo")
+    assertEquals(listOf("3"), controller.hiddenVideos.first { it.size == 1 }.map { it.id })
+    assertEquals("", controller.videoQuery.value)
+    controller.enterHiddenSelectionMode()
+    controller.selectAllHiddenVideos()
+    assertEquals(setOf(vid("3").uri), controller.selectedHiddenUris.value)
+    controller.setHiddenQuery("")
+    controller.hiddenVideos.first { it.size == 3 }
+
+    // Unhide video 3 returns it to Normal Videos without excluding
+    controller.unhideVideos(setOf(vid("3").uri))
+    assertEquals(setOf("1", "3"), controller.displayedVideos.first { it.size == 2 }.map { it.id }.toSet())
+    assertEquals(setOf("2", "4"), controller.hiddenVideos.first { it.size == 2 }.map { it.id }.toSet())
+
+    // Remove hidden video 4 from app only excludes it from both libraries
+    controller.excludeVideosFromApp(setOf(vid("4").uri))
+    assertEquals(listOf("2"), controller.hiddenVideos.first { it.size == 1 }.map { it.id })
+    assertEquals(setOf("1", "3"), controller.displayedVideos.value.map { it.id }.toSet())
+    val recs = repo.getVideoIdentityRecordsSnapshot()
+    assertTrue(recs.first { it.recordId == "4" }.let { it.isExcluded && !it.isHidden })
+
+    // Locking vault clears transient hidden query/selection while preserving hidden prefs & music
+    controller.setupPin("246810")
+    controller.setHiddenQuery("Delta")
+    controller.hiddenVideos.first { it.size == 1 }
+    controller.enterHiddenSelectionMode()
+    controller.lockVault()
+    assertEquals("", controller.hiddenQuery.value)
+    assertFalse(controller.hiddenSelectionMode.value)
+    assertEquals(VideoViewMode.GRID_3, controller.hiddenViewMode.value)
+    assertEquals(hiddenMoved, repo.hiddenVideoManualOrderFlow.first())
+    assertEquals(listOf("m2", "m1"), repo.allTracksCustomOrderFlow.first())
+    assertEquals(mapOf("Gym" to listOf("m1", "m2")), repo.customPlaylistsMapFlow.first())
+    assertEquals(setOf("m2"), repo.favoriteIdsFlow.first())
   }
 }

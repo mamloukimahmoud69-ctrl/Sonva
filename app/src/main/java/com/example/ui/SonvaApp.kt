@@ -98,6 +98,10 @@ fun SonvaApp(
   val hasPermission by libraryVm.hasMediaPermissions.collectAsStateWithLifecycle()
   val videoAccessState by libraryVm.videoAccessState.collectAsStateWithLifecycle()
   val hiddenVideos by libraryVm.hiddenVideos.collectAsStateWithLifecycle()
+  val hiddenVideoQuery by libraryVm.hiddenVideoQuery.collectAsStateWithLifecycle()
+  val hiddenVideoViewMode by libraryVm.hiddenVideoViewMode.collectAsStateWithLifecycle()
+  val hiddenVideoSortSpec by libraryVm.hiddenVideoSortSpec.collectAsStateWithLifecycle()
+  val hiddenVideoReorderHintShown by libraryVm.hiddenVideoReorderHintShown.collectAsStateWithLifecycle()
   val ambiguousVideoMatches by libraryVm.ambiguousVideoMatches.collectAsStateWithLifecycle()
   val videoViewMode by libraryVm.videoViewMode.collectAsStateWithLifecycle()
   val videoSortSpec by libraryVm.videoSortSpec.collectAsStateWithLifecycle()
@@ -464,6 +468,8 @@ fun SonvaApp(
             playbackState = playbackState,
             lyricsState = lyricsState,
             customPlaylistNames = customPlaylists.map { it.name },
+            customPlaylists = customPlaylists,
+            favoriteCount = libraryVm.favoriteTracks().size,
             onClose = { navController.popBackStack() },
             onPlayPause = playerVm::togglePlayPause,
             onNext = playerVm::next,
@@ -475,6 +481,7 @@ fun SonvaApp(
             onJumpToQueueIndex = playerVm::jumpToQueueIndex,
             onAddTrackToPlaylist = libraryVm::addTrackToPlaylist,
             onCreatePlaylist = libraryVm::createPlaylist,
+            onCreatePlaylistWithTrack = libraryVm::createPlaylistWithTrack,
             onOpenLyrics = { id -> navController.navigate(LyricsRoute(id)) },
             onOpenEqualizer = { navController.navigate(EqualizerRoute) },
             onOpenCutter = { id -> navController.navigate(AudioCutterRoute(id)) },
@@ -603,13 +610,7 @@ fun SonvaApp(
             onEnterSelectionMode = libraryVm.videoController::enterHiddenSelectionMode,
             onExitSelectionMode = libraryVm.videoController::exitHiddenSelectionMode,
             onToggleSelection = libraryVm.videoController::toggleHiddenVideoSelection,
-            onSelectAll = {
-              hiddenVideos.forEach { vid ->
-                if (vid.uri !in selectedHiddenUris) {
-                  libraryVm.videoController.toggleHiddenVideoSelection(vid.uri)
-                }
-              }
-            },
+            onSelectAll = libraryVm::selectAllHiddenVideos,
             onVerifyPin = libraryVm.videoController::verifyPin,
             onSetupPin = libraryVm.videoController::setupPin,
             onChangePin = libraryVm.videoController::changePin,
@@ -618,6 +619,17 @@ fun SonvaApp(
             onToggleBiometric = libraryVm.videoController::setBiometricEnabled,
             onSetAuthenticatingPrompt = libraryVm.videoController::setAuthenticatingPromptActive,
             onLockNow = libraryVm.videoController::lockVault,
+            query = hiddenVideoQuery,
+            viewMode = hiddenVideoViewMode,
+            sortSpec = hiddenVideoSortSpec,
+            reorderHintShown = hiddenVideoReorderHintShown,
+            onQueryChange = libraryVm::setHiddenVideoQuery,
+            onCycleViewMode = libraryVm::cycleHiddenVideoViewMode,
+            onSelectSortField = libraryVm::selectHiddenVideoSortField,
+            onMarkReorderHintShown = libraryVm::markHiddenVideoReorderHintShown,
+            onMoveVideoOptimistically = libraryVm::moveHiddenVideoOptimistically,
+            onCancelVideoReorder = libraryVm::cancelHiddenVideoReorder,
+            onCommitVideoOrder = libraryVm::commitHiddenVideoManualOrder,
             manageFlagSecureLocally = false,
           )
         }

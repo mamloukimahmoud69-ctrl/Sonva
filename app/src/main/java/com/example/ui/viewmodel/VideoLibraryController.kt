@@ -83,14 +83,17 @@ class VideoLibraryController(
 
   private val _scannedVideos = MutableStateFlow<List<VideoItem>>(emptyList())
   private val _visibleVideosRaw = MutableStateFlow<List<VideoItem>>(emptyList())
-  private val _hiddenVideos = MutableStateFlow<List<VideoItem>>(emptyList())
-  val hiddenVideos: StateFlow<List<VideoItem>> = _hiddenVideos.asStateFlow()
+  private val _hiddenVideosRaw = MutableStateFlow<List<VideoItem>>(emptyList())
+  val rawHiddenVideos: StateFlow<List<VideoItem>> = _hiddenVideosRaw.asStateFlow()
 
   private val _ambiguousMatches = MutableStateFlow<List<AmbiguousVideoMatch>>(emptyList())
   val ambiguousMatches: StateFlow<List<AmbiguousVideoMatch>> = _ambiguousMatches.asStateFlow()
 
   private val _videoQuery = MutableStateFlow("")
   val videoQuery: StateFlow<String> = _videoQuery.asStateFlow()
+
+  private val _hiddenQuery = MutableStateFlow("")
+  val hiddenQuery: StateFlow<String> = _hiddenQuery.asStateFlow()
 
   private val _selectionMode = MutableStateFlow(false)
   val selectionMode: StateFlow<Boolean> = _selectionMode.asStateFlow()
@@ -137,6 +140,42 @@ class VideoLibraryController(
     )
   }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+  // Independent Hidden Videos state & ordering coordinator
+  private val _hiddenViewMode = MutableStateFlow(VideoViewMode.LIST)
+  val hiddenViewMode: StateFlow<VideoViewMode> = _hiddenViewMode.asStateFlow()
+
+  private val _hiddenSortSpec = MutableStateFlow(VideoSortSpec())
+  val hiddenSortSpec: StateFlow<VideoSortSpec> = _hiddenSortSpec.asStateFlow()
+
+  val hiddenReorderHintShown: StateFlow<Boolean> = prefs.hiddenVideoReorderHintShownFlow
+    .stateIn(scope, SharingStarted.Eagerly, false)
+
+  private val savedHiddenManualOrder: StateFlow<List<String>> = prefs.hiddenVideoManualOrderFlow
+    .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+  val hiddenOrderCoordinator = VideoOrderCoordinator { orderedKeys ->
+    prefs.saveHiddenVideoManualOrder(orderedKeys)
+  }
+
+  val displayedHiddenVideos: StateFlow<List<VideoItem>> = combine(
+    _hiddenVideosRaw,
+    _hiddenQuery,
+    hiddenSortSpec,
+    savedHiddenManualOrder,
+    hiddenOrderCoordinator.optimisticOrderKeys,
+  ) { videos, query, sortSpec, savedOrder, optimisticOrder ->
+    hiddenOrderCoordinator.onSavedOrderObserved(savedOrder)
+    hiddenOrderCoordinator.computeDisplayedVideos(
+      videos = videos,
+      query = query,
+      sortSpec = sortSpec,
+      savedOrder = savedOrder,
+      optimisticOrder = optimisticOrder,
+    )
+  }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+  val hiddenVideos: StateFlow<List<VideoItem>> = displayedHiddenVideos
+
   private val _vaultLockState = MutableStateFlow(HiddenVaultLockState())
   val vaultLockState: StateFlow<HiddenVaultLockState> = _vaultLockState.asStateFlow()
 
@@ -171,6 +210,21 @@ class VideoLibraryController(
     scope.launch {
       savedManualOrder.collect { saved ->
         orderCoordinator.onSavedOrderObserved(saved)
+      }
+    }
+    scope.launch {
+      prefs.hiddenVideoViewModeFlow.collect { saved ->
+        _hiddenViewMode.value = saved
+      }
+    }
+    scope.launch {
+      prefs.hiddenVideoSortSpecFlow.collect { saved ->
+        _hiddenSortSpec.value = saved
+      }
+    }
+    scope.launch {
+      savedHiddenManualOrder.collect { saved ->
+        hiddenOrderCoordinator.onSavedOrderObserved(saved)
       }
     }
     scope.launch {
@@ -223,7 +277,7 @@ class VideoLibraryController(
     } else {
       // Re-evaluate hidden accessibility on resume in case system revoked a single selected URI
       scope.launch {
-        val currentHidden = _hiddenVideos.value
+        val currentHidden = _hiddenVideosRaw.value
         if (currentHidden.isNotEmpty()) {
           val records = prefs.getVideoIdentityRecordsSnapshot()
           applyReconciliation(
@@ -330,6 +384,7 @@ class VideoLibraryController(
   ) {
     stateMutex.withLock {
       val currentManual = savedManualOrder.value
+      val currentHiddenManual = savedHiddenManualOrder.value
       val result = VideoIdentityEngine.reconcileLibrary(
         existingRecords = existingRecords,
         scannedVideos = scannedVideos,
@@ -337,6 +392,7 @@ class VideoLibraryController(
         fullReconciledVolumes = fullReconciledVolumes,
         accessState = accessState,
         manualOrderKeys = currentManual,
+        hiddenManualOrderKeys = currentHiddenManual,
         markExistingNeedsVerification = markNeedsVerification,
         uriAccessibilityChecker = uriAccessibilityChecker,
       )
@@ -344,8 +400,11 @@ class VideoLibraryController(
       if (result.manualOrderKeys != currentManual && result.manualOrderKeys.isNotEmpty()) {
         prefs.saveVideoManualOrder(result.manualOrderKeys)
       }
+      if (result.hiddenManualOrderKeys != currentHiddenManual && result.hiddenManualOrderKeys.isNotEmpty()) {
+        prefs.saveHiddenVideoManualOrder(result.hiddenManualOrderKeys)
+      }
       _visibleVideosRaw.value = result.visibleVideos
-      _hiddenVideos.value = result.hiddenVideos
+      _hiddenVideosRaw.value = result.hiddenVideos
       _ambiguousMatches.value = result.ambiguousMatches
     }
   }
@@ -384,12 +443,13 @@ class VideoLibraryController(
           fullReconciledVolumes = lastFullReconciledVolumes,
           accessState = _videoAccessState.value,
           manualOrderKeys = savedManualOrder.value,
+          hiddenManualOrderKeys = savedHiddenManualOrder.value,
           markExistingNeedsVerification = false,
           uriAccessibilityChecker = uriAccessibilityChecker,
         )
         prefs.saveVideoIdentityRecords(result.records)
         _visibleVideosRaw.value = result.visibleVideos
-        _hiddenVideos.value = result.hiddenVideos
+        _hiddenVideosRaw.value = result.hiddenVideos
         _ambiguousMatches.value = result.ambiguousMatches
       }
     }
@@ -517,7 +577,87 @@ class VideoLibraryController(
     _selectedVideoUris.value = emptySet()
   }
 
+  fun setHiddenQuery(query: String) {
+    _hiddenQuery.value = query
+    if (query.isNotBlank()) {
+      hiddenOrderCoordinator.cancelOptimisticOrder()
+    }
+  }
+
+  fun cycleHiddenViewMode() {
+    val next = _hiddenViewMode.value.next()
+    _hiddenViewMode.value = next
+    scope.launch { prefs.saveHiddenVideoViewMode(next) }
+  }
+
+  fun setHiddenViewMode(mode: VideoViewMode) {
+    _hiddenViewMode.value = mode
+    scope.launch { prefs.saveHiddenVideoViewMode(mode) }
+  }
+
+  fun selectHiddenSortField(field: VideoSortField) {
+    val current = _hiddenSortSpec.value
+    val next = if (current.field == field) {
+      if (field.supportsDirectionToggle) {
+        current.copy(direction = current.direction.toggled())
+      } else {
+        current
+      }
+    } else {
+      VideoSortSpec(field = field, direction = field.defaultDirection())
+    }
+    if (next.field != VideoSortField.MANUAL_DEFAULT) {
+      hiddenOrderCoordinator.cancelOptimisticOrder()
+    }
+    _hiddenSortSpec.value = next
+    scope.launch { prefs.saveHiddenVideoSortSpec(next) }
+  }
+
+  fun markHiddenReorderHintShown() {
+    scope.launch { prefs.markHiddenVideoReorderHintShown() }
+  }
+
+  fun moveHiddenVideoOptimistically(fromIndex: Int, toIndex: Int): List<String>? {
+    val currentDisplayed = displayedHiddenVideos.value.ifEmpty {
+      if (_hiddenVideosRaw.value.isNotEmpty()) {
+        hiddenOrderCoordinator.computeDisplayedVideos(
+          videos = _hiddenVideosRaw.value,
+          query = _hiddenQuery.value,
+          sortSpec = hiddenSortSpec.value,
+          savedOrder = savedHiddenManualOrder.value,
+          optimisticOrder = hiddenOrderCoordinator.optimisticOrderKeys.value,
+        )
+      } else {
+        emptyList()
+      }
+    }
+    return hiddenOrderCoordinator.moveOptimistically(
+      fromIndex = fromIndex,
+      toIndex = toIndex,
+      currentDisplayedVideos = currentDisplayed,
+      allVisibleVideos = _hiddenVideosRaw.value,
+      sortSpec = hiddenSortSpec.value,
+      query = _hiddenQuery.value,
+      selectionMode = _hiddenSelectionMode.value,
+    )
+  }
+
+  fun cancelHiddenVideoReorder() {
+    hiddenOrderCoordinator.cancelOptimisticOrder()
+  }
+
+  suspend fun commitHiddenVideoManualOrder(finalOrderedKeys: List<String>): VideoOrderCommitResult =
+    hiddenOrderCoordinator.commitManualOrder(
+      finalOrderedKeys = finalOrderedKeys,
+      videosProvider = { _hiddenVideosRaw.value },
+      sortSpecProvider = { hiddenSortSpec.value },
+      queryProvider = { _hiddenQuery.value },
+      selectionModeProvider = { _hiddenSelectionMode.value },
+      savedOrderProvider = { savedHiddenManualOrder.value },
+    )
+
   fun enterHiddenSelectionMode() {
+    hiddenOrderCoordinator.cancelOptimisticOrder()
     _hiddenSelectionMode.value = true
   }
 
@@ -531,6 +671,11 @@ class VideoLibraryController(
     val next = _selectedHiddenUris.value.toMutableSet()
     if (!next.add(uri)) next.remove(uri)
     _selectedHiddenUris.value = next
+  }
+
+  fun selectAllHiddenVideos() {
+    if (!_hiddenSelectionMode.value) return
+    _selectedHiddenUris.value = displayedHiddenVideos.value.map { it.uri }.toSet()
   }
 
   suspend fun hideVideos(targetUris: Set<String>) {
@@ -601,11 +746,12 @@ class VideoLibraryController(
         fullReconciledVolumes = lastFullReconciledVolumes,
         accessState = _videoAccessState.value,
         manualOrderKeys = savedManualOrder.value,
+        hiddenManualOrderKeys = savedHiddenManualOrder.value,
         uriAccessibilityChecker = uriAccessibilityChecker,
       )
       prefs.saveVideoIdentityRecords(result.records)
       _visibleVideosRaw.value = result.visibleVideos
-      _hiddenVideos.value = result.hiddenVideos
+      _hiddenVideosRaw.value = result.hiddenVideos
       _ambiguousMatches.value = result.ambiguousMatches
     }
     exitSelectionMode()
@@ -629,11 +775,12 @@ class VideoLibraryController(
         fullReconciledVolumes = lastFullReconciledVolumes,
         accessState = _videoAccessState.value,
         manualOrderKeys = savedManualOrder.value,
+        hiddenManualOrderKeys = savedHiddenManualOrder.value,
         uriAccessibilityChecker = uriAccessibilityChecker,
       )
       prefs.saveVideoIdentityRecords(result.records)
       _visibleVideosRaw.value = result.visibleVideos
-      _hiddenVideos.value = result.hiddenVideos
+      _hiddenVideosRaw.value = result.hiddenVideos
       _ambiguousMatches.value = result.ambiguousMatches
     }
     exitHiddenSelectionMode()
@@ -710,11 +857,12 @@ class VideoLibraryController(
         fullReconciledVolumes = lastFullReconciledVolumes,
         accessState = _videoAccessState.value,
         manualOrderKeys = savedManualOrder.value,
+        hiddenManualOrderKeys = savedHiddenManualOrder.value,
         uriAccessibilityChecker = uriAccessibilityChecker,
       )
       prefs.saveVideoIdentityRecords(result.records)
       _visibleVideosRaw.value = result.visibleVideos
-      _hiddenVideos.value = result.hiddenVideos
+      _hiddenVideosRaw.value = result.hiddenVideos
       _ambiguousMatches.value = result.ambiguousMatches
     }
     exitSelectionMode()
@@ -738,18 +886,19 @@ class VideoLibraryController(
         fullReconciledVolumes = lastFullReconciledVolumes,
         accessState = _videoAccessState.value,
         manualOrderKeys = savedManualOrder.value,
+        hiddenManualOrderKeys = savedHiddenManualOrder.value,
         uriAccessibilityChecker = uriAccessibilityChecker,
       )
       prefs.saveVideoIdentityRecords(result.records)
       _visibleVideosRaw.value = result.visibleVideos
-      _hiddenVideos.value = result.hiddenVideos
+      _hiddenVideosRaw.value = result.hiddenVideos
       _ambiguousMatches.value = result.ambiguousMatches
     }
   }
 
   fun findVideoByIdOrUri(videoIdOrUri: String): VideoItem? {
     return _visibleVideosRaw.value.firstOrNull { it.id == videoIdOrUri || it.uri == videoIdOrUri }
-      ?: _hiddenVideos.value.firstOrNull { it.id == videoIdOrUri || it.uri == videoIdOrUri }
+      ?: _hiddenVideosRaw.value.firstOrNull { it.id == videoIdOrUri || it.uri == videoIdOrUri }
   }
 
   fun canPlayHiddenVideo(video: VideoItem): Boolean {
@@ -959,6 +1108,8 @@ class VideoLibraryController(
   }
 
   fun lockVault() {
+    hiddenOrderCoordinator.cancelOptimisticOrder()
+    _hiddenQuery.value = ""
     exitHiddenSelectionMode()
     _vaultLockState.value = _vaultLockState.value.copy(isUnlocked = false)
   }
