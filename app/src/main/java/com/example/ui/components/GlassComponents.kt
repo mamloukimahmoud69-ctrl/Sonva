@@ -188,6 +188,7 @@ fun SonvaConcavePlayPauseButton(
   iconSize: Dp = 32.dp,
   accent: Color = MaterialTheme.colorScheme.primary,
   testTag: String? = null,
+  contentDescription: String? = null,
 ) {
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
@@ -374,7 +375,7 @@ fun SonvaConcavePlayPauseButton(
     ) { isPlaying ->
       Icon(
         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-        contentDescription = stringResource(R.string.cd_play_pause),
+        contentDescription = contentDescription ?: stringResource(R.string.cd_play_pause),
         tint = iconTint,
         modifier = Modifier.size(iconSize),
       )

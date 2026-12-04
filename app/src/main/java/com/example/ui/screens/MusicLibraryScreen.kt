@@ -105,6 +105,7 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.PlaylistNameDialog
 import com.example.ui.components.SongActionsBottomSheet
 import com.example.ui.components.SonvaActionPillShape
+import com.example.ui.components.SonvaConcavePlayPauseButton
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.shareAudioTrack
 import com.example.ui.i18n.LocalSonvaStrings
@@ -748,30 +749,23 @@ fun MusicLibraryScreen(
                   horizontalAlignment = Alignment.CenterHorizontally,
                   verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                  Box(
-                    modifier = Modifier
-                      .size(44.dp)
-                      .clip(CircleShape)
-                      .background(accent)
-                      .clickable {
-                        if (artistTracks.isNotEmpty()) {
-                          if (onPlayWithSource != null) {
-                            onPlayWithSource(artistTracks, 0, QueueSource.ARTIST)
-                          } else {
-                            onPlayTrack(artistTracks, 0)
-                          }
+                  SonvaConcavePlayPauseButton(
+                    playing = false,
+                    onClick = {
+                      if (artistTracks.isNotEmpty()) {
+                        if (onPlayWithSource != null) {
+                          onPlayWithSource(artistTracks, 0, QueueSource.ARTIST)
+                        } else {
+                          onPlayTrack(artistTracks, 0)
                         }
                       }
-                      .testTag("artist_play_$artistName"),
-                    contentAlignment = Alignment.Center,
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.PlayArrow,
-                      contentDescription = strings.playAll,
-                      tint = Color.White,
-                      modifier = Modifier.size(24.dp),
-                    )
-                  }
+                    },
+                    size = 44.dp,
+                    iconSize = 24.dp,
+                    accent = accent,
+                    testTag = "artist_play_$artistName",
+                    contentDescription = strings.playAll,
+                  )
                   IconButton(
                     onClick = { onOpenArtist(artistName) },
                     modifier = Modifier.size(40.dp),
@@ -1037,17 +1031,15 @@ private fun PlaylistFeatureCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        Box(
-          modifier = Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(accent)
-            .clickable(onClick = onPlay)
-            .testTag("${testTag}_play"),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(Icons.Rounded.PlayArrow, contentDescription = strings.playAll, tint = Color.White, modifier = Modifier.size(24.dp))
-        }
+        SonvaConcavePlayPauseButton(
+          playing = false,
+          onClick = onPlay,
+          size = 44.dp,
+          iconSize = 24.dp,
+          accent = accent,
+          testTag = "${testTag}_play",
+          contentDescription = strings.playAll,
+        )
         Box {
           IconButton(
             onClick = onMoreClick,

@@ -6,20 +6,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppLanguage
 import com.example.data.model.AudioTrack
 import com.example.data.model.LibraryPreparationState
 import com.example.data.model.PlaybackSnapshot
+import com.example.data.model.PlaylistSummary
+import com.example.data.model.QueueSource
 import com.example.data.model.SonvaThemeMode
 import com.example.data.model.TrackSortOrder
+import com.example.ui.components.ConcavePlayPauseSpecKey
 import com.example.ui.components.SonvaActionPillCornerRadius
 import com.example.ui.components.SonvaBevelGlassStyle
 import com.example.ui.components.rememberSonvaBevelGlassStyle
@@ -28,6 +33,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.SonvaTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -463,5 +469,82 @@ class SonvaUiRobolectricTest {
     assertEquals(1, nextCount)
     assertEquals(1, prevCount)
     assertEquals(1, openPlayerCount)
+  }
+
+  @Test
+  fun `artists and playlists card play buttons use unified 3D concave spec and trigger playback`() {
+    val track = AudioTrack(id = "t1", uri = "u1", title = "Desert Dawn", artist = "Layla", album = "", durationMs = 180_000L)
+    val playedSources = mutableListOf<QueueSource>()
+
+    composeRule.setContent {
+      SonvaTheme(language = AppLanguage.EN) {
+        MusicLibraryScreen(
+          tracks = listOf(track),
+          allTracksCount = 1,
+          artists = listOf("Layla" to listOf(track)),
+          customPlaylists = listOf(PlaylistSummary("Drive", listOf(track), isSmart = false)),
+          favoriteIds = setOf("t1"),
+          favoriteTracks = listOf(track),
+          mostPlayedTracks = listOf(track),
+          recentlyPlayedTracks = listOf(track),
+          currentPlayingTrackId = null,
+          isPlaying = false,
+          query = "",
+          sortOrder = TrackSortOrder.DEFAULT,
+          hasMediaPermission = true,
+          onGrantPermission = {},
+          onQueryChange = {},
+          onSortOrderChange = {},
+          onMoveTrack = { _, _ -> },
+          onPlayTrack = { _, _ -> },
+          onPlayWithSource = { _, _, source -> playedSources += source },
+          onShuffleAll = {},
+          onToggleFavorite = {},
+          onCreatePlaylist = {},
+          onRenamePlaylist = { _, _ -> },
+          onDeletePlaylist = {},
+          onAddTrackToPlaylist = { _, _ -> },
+          onOpenArtist = {},
+          onOpenPlaylist = { _, _ -> },
+          onOpenLyrics = {},
+          onOpenEqualizer = {},
+          onOpenCutter = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("tab_artists").performClick()
+    composeRule.waitForIdle()
+
+    val artistPlayNode = composeRule.onNodeWithTag("artist_play_Layla").fetchSemanticsNode()
+    val artistSpec = artistPlayNode.config[ConcavePlayPauseSpecKey]
+    assertTrue(artistSpec.isRecessedConcave)
+    assertEquals(44f, artistSpec.sizeDp, 0.1f)
+    assertFalse(artistSpec.playing)
+    composeRule.onNodeWithTag("artist_play_Layla").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("tab_playlists").performClick()
+    composeRule.waitForIdle()
+
+    val favPlayNode = composeRule.onNodeWithTag("smart_playlist_favorites_play").fetchSemanticsNode()
+    assertTrue(favPlayNode.config[ConcavePlayPauseSpecKey].isRecessedConcave)
+    assertEquals(44f, favPlayNode.config[ConcavePlayPauseSpecKey].sizeDp, 0.1f)
+    composeRule.onNodeWithTag("smart_playlist_favorites_play").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("playlists_lazy_column").performScrollToNode(hasTestTag("custom_playlist_Drive"))
+    composeRule.waitForIdle()
+    val customPlayNode = composeRule.onNodeWithTag("custom_playlist_Drive_play").fetchSemanticsNode()
+    assertTrue(customPlayNode.config[ConcavePlayPauseSpecKey].isRecessedConcave)
+    assertEquals(44f, customPlayNode.config[ConcavePlayPauseSpecKey].sizeDp, 0.1f)
+    composeRule.onNodeWithTag("custom_playlist_Drive_play").performClick()
+    composeRule.waitForIdle()
+
+    assertEquals(
+      listOf(QueueSource.ARTIST, QueueSource.SMART_PLAYLIST, QueueSource.CUSTOM_PLAYLIST),
+      playedSources,
+    )
   }
 }
