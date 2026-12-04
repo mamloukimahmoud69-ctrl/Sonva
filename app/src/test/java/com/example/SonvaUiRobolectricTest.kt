@@ -15,19 +15,24 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppLanguage
 import com.example.data.model.AudioTrack
+import com.example.data.model.EqualizerState
 import com.example.data.model.LibraryPreparationState
 import com.example.data.model.PlaybackSnapshot
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.QueueSource
 import com.example.data.model.SonvaThemeMode
 import com.example.data.model.TrackSortOrder
+import com.example.data.model.VisualizerFrame
 import com.example.ui.components.ConcavePlayPauseSpecKey
 import com.example.ui.components.SonvaActionPillCornerRadius
 import com.example.ui.components.SonvaBevelGlassStyle
 import com.example.ui.components.rememberSonvaBevelGlassStyle
+import com.example.ui.screens.EqualizerScreen
 import com.example.ui.screens.MusicLibraryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WelcomeScreen
@@ -546,5 +551,52 @@ class SonvaUiRobolectricTest {
       listOf(QueueSource.ARTIST, QueueSource.SMART_PLAYLIST, QueueSource.CUSTOM_PLAYLIST),
       playedSources,
     )
+  }
+
+  @Test
+  fun `equalizer sound effects rotary knobs render and update master volume, bass, and treble on drag`() {
+    var eqState by mutableStateOf(
+      EqualizerState(
+        enabled = true,
+        masterVolume = 0.7f,
+        bassDb = 0f,
+        trebleDb = 0f,
+      )
+    )
+
+    composeRule.setContent {
+      SonvaTheme(language = AppLanguage.EN) {
+        EqualizerScreen(
+          eqState = eqState,
+          visualizerFrame = VisualizerFrame(),
+          visualizerNeedsMic = false,
+          onSetVisualizerActive = {},
+          onToggleEnabled = {},
+          onSelectPreset = {},
+          onUpdateBand = { _, _ -> },
+          onUpdateEffects = { transform -> eqState = transform(eqState) },
+          onReset = {},
+          onBack = {},
+        )
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("eq_tab_effects").performClick()
+    composeRule.waitForIdle()
+
+    composeRule.onNodeWithTag("eq_master_volume_slider").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("eq_master_volume_slider").performTouchInput { swipeRight() }
+
+    composeRule.onNodeWithTag("eq_bass_slider").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("eq_bass_slider").performTouchInput { swipeRight() }
+
+    composeRule.onNodeWithTag("eq_treble_slider").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("eq_treble_slider").performTouchInput { swipeRight() }
+    composeRule.waitForIdle()
+
+    assertTrue("Expected master volume > 0.7f after swipeRight (was ${eqState.masterVolume})", eqState.masterVolume > 0.7f)
+    assertTrue("Expected bassDb > 0f after swipeRight (was ${eqState.bassDb})", eqState.bassDb > 0f)
+    assertTrue("Expected trebleDb > 0f after swipeRight (was ${eqState.trebleDb})", eqState.trebleDb > 0f)
   }
 }

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.BlurMaskFilter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -64,7 +65,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -810,65 +815,242 @@ private fun RotaryKnob(
   ) {
     val cx = this.size.width / 2f
     val cy = this.size.height / 2f
-    val outerR = this.size.minDimension * 0.45f
-    val dialR = outerR * 0.78f
+    val center = Offset(cx, cy)
+    val outerR = this.size.minDimension * 0.47f
+    val tickRStart = outerR * 0.77f
+    val tickREnd = outerR * 0.94f
+    val knobOuterR = outerR * 0.71f
+    val capRadius = knobOuterR * 0.73f
 
-    // Radial halo glow
+    // 0. Dark recessed outer dial housing ring
     drawCircle(
+      radius = outerR,
+      center = center,
       brush = Brush.radialGradient(
-        colors = listOf(activeColor.copy(alpha = 0.28f), Color.Transparent),
-        center = Offset(cx, cy),
-        radius = outerR * 1.12f,
+        colorStops = arrayOf(
+          0.00f to Color(0xFF0A0D14),
+          0.72f to Color(0xFF07090E),
+          0.95f to Color(0xFF10141D),
+          1.00f to Color(0xFF06080C),
+        ),
+        center = center,
+        radius = outerR,
       ),
-      center = Offset(cx, cy),
-      radius = outerR * 1.12f,
+    )
+    drawCircle(
+      radius = outerR - 0.75.dp.toPx(),
+      center = center,
+      brush = Brush.linearGradient(
+        colors = listOf(Color.Black.copy(alpha = 0.75f), Color.White.copy(alpha = 0.10f)),
+        start = Offset(cx - outerR, cy - outerR),
+        end = Offset(cx + outerR, cy + outerR),
+      ),
+      style = Stroke(width = 1.2.dp.toPx()),
     )
 
-    // Tick marks along 135°..405°
-    val tickCount = 13
+    // 1. 360-degree precision radial grooves with glowing spectrum ticks across 135°..405°
+    val tickCount = 60
+    val tickStrokeW = (outerR * 0.032f).coerceIn(1.5.dp.toPx(), 2.6.dp.toPx())
+    val glowStrokeW = tickStrokeW * 2.15f
     for (i in 0 until tickCount) {
-      val tickFrac = i.toFloat() / (tickCount - 1).toFloat()
-      val angleDeg = 135f + tickFrac * 270f
+      val relAngle = i * (360f / tickCount)
+      val angleDeg = 135f + relAngle
       val rad = angleDeg * PI / 180.0
-      val lit = tickFrac <= norm + 0.02f
-      val rStart = outerR * 0.87f
-      val rEnd = outerR * 0.99f
-      drawLine(
-        color = if (lit) activeColor else Color.White.copy(alpha = 0.16f),
-        start = Offset(cx + (cos(rad) * rStart).toFloat(), cy + (sin(rad) * rStart).toFloat()),
-        end = Offset(cx + (cos(rad) * rEnd).toFloat(), cy + (sin(rad) * rEnd).toFloat()),
-        strokeWidth = if (lit) 5f else 3f,
-        cap = StrokeCap.Round,
+      val cosA = cos(rad).toFloat()
+      val sinA = sin(rad).toFloat()
+      val startPt = Offset(cx + cosA * tickRStart, cy + sinA * tickRStart)
+      val endPt = Offset(cx + cosA * tickREnd, cy + sinA * tickREnd)
+
+      val inSweep = relAngle <= 270.5f
+      val tickFrac = (relAngle / 270f).coerceIn(0f, 1f)
+      val lit = inSweep && tickFrac <= norm + 0.005f
+
+      if (lit) {
+        val specColor = spectrumColorForFraction(tickFrac)
+        val displayColor = if (enabled) specColor else specColor.copy(alpha = 0.30f)
+        if (enabled) {
+          drawLine(
+            color = displayColor.copy(alpha = 0.30f),
+            start = startPt,
+            end = endPt,
+            strokeWidth = glowStrokeW,
+            cap = StrokeCap.Butt,
+          )
+        }
+        drawLine(
+          color = displayColor,
+          start = startPt,
+          end = endPt,
+          strokeWidth = tickStrokeW,
+          cap = StrokeCap.Butt,
+        )
+      } else {
+        drawLine(
+          color = Color(0xFF1A1F29).copy(alpha = if (enabled) 0.90f else 0.45f),
+          start = startPt,
+          end = endPt,
+          strokeWidth = tickStrokeW * 0.85f,
+          cap = StrokeCap.Butt,
+        )
+      }
+    }
+
+    // 2. Soft physical drop shadow cast by the rotary knob over the LED bed
+    drawIntoCanvas { canvas ->
+      val shadowPaint = Paint().apply {
+        this.color = Color.Black.copy(alpha = 0.72f)
+        asFrameworkPaint().maskFilter = BlurMaskFilter(
+          (knobOuterR * 0.22f).coerceAtLeast(1f),
+          BlurMaskFilter.Blur.NORMAL,
+        )
+      }
+      val shadowShift = knobOuterR * 0.07f
+      canvas.drawCircle(
+        center = Offset(cx + shadowShift, cy + shadowShift * 1.25f),
+        radius = knobOuterR * 1.01f,
+        paint = shadowPaint,
       )
     }
 
-    // Inner metallic-dark dial circle
+    // 3. Dark anodized beveled collar surrounding the brushed-metal cap
     drawCircle(
-      brush = Brush.verticalGradient(listOf(Color(0xFF1A2236), Color(0xFF0E1320))),
-      radius = dialR,
-      center = Offset(cx, cy),
+      radius = knobOuterR,
+      center = center,
+      brush = Brush.linearGradient(
+        colorStops = arrayOf(
+          0.00f to Color(0xFF2B303A),
+          0.48f to Color(0xFF171A21),
+          1.00f to Color(0xFF0A0C10),
+        ),
+        start = Offset(cx - knobOuterR, cy - knobOuterR),
+        end = Offset(cx + knobOuterR, cy + knobOuterR),
+      ),
+    )
+    drawCircle(
+      radius = knobOuterR - 0.6.dp.toPx(),
+      center = center,
+      brush = Brush.linearGradient(
+        colors = listOf(Color.White.copy(alpha = 0.22f), Color.Black.copy(alpha = 0.55f)),
+        start = Offset(cx - knobOuterR, cy - knobOuterR),
+        end = Offset(cx + knobOuterR, cy + knobOuterR),
+      ),
+      style = Stroke(width = 1.dp.toPx()),
     )
 
-    // Needle pointer
+    // 4. Brushed radial metallic center cap (conical sweep gradient + subtle lathe grooves)
+    drawCircle(
+      radius = capRadius,
+      center = center,
+      brush = Brush.sweepGradient(
+        colorStops = arrayOf(
+          0.00f to Color(0xFF6B727E),
+          0.09f to Color(0xFFD2D8E2),
+          0.20f to Color(0xFF30353E),
+          0.34f to Color(0xFF8C94A2),
+          0.45f to Color(0xFFE7ECF4),
+          0.56f to Color(0xFF626974),
+          0.70f to Color(0xFF272B33),
+          0.84f to Color(0xFFA0A8B6),
+          0.93f to Color(0xFFC5CCD7),
+          1.00f to Color(0xFF6B727E),
+        ),
+        center = center,
+      ),
+    )
+
+    // Subtle radial dimensionality & concentric micro-grooves on steel cap
+    drawCircle(
+      radius = capRadius,
+      center = center,
+      brush = Brush.radialGradient(
+        colorStops = arrayOf(
+          0.00f to Color.White.copy(alpha = 0.14f),
+          0.62f to Color.Transparent,
+          1.00f to Color.Black.copy(alpha = 0.26f),
+        ),
+        center = center,
+        radius = capRadius,
+      ),
+    )
+    val grooveFactors = floatArrayOf(0.32f, 0.52f, 0.72f, 0.88f)
+    for (gf in grooveFactors) {
+      drawCircle(
+        radius = capRadius * gf,
+        center = center,
+        color = Color.Black.copy(alpha = 0.08f),
+        style = Stroke(width = 0.6.dp.toPx()),
+      )
+    }
+
+    // Machined bevel edge around the brushed-metal cap
+    drawCircle(
+      radius = capRadius,
+      center = center,
+      brush = Brush.linearGradient(
+        colors = listOf(Color.White.copy(alpha = 0.52f), Color.Black.copy(alpha = 0.62f)),
+        start = Offset(cx - capRadius, cy - capRadius),
+        end = Offset(cx + capRadius, cy + capRadius),
+      ),
+      style = Stroke(width = 1.25.dp.toPx()),
+    )
+
+    // 5. Glowing LED indicator dot inset on the dark collar at the current angle
     val needleAngle = (135f + norm * 270f) * PI / 180.0
-    drawLine(
-      color = activeColor,
-      start = Offset(cx, cy),
-      end = Offset(cx + (cos(needleAngle) * dialR * 0.88f).toFloat(), cy + (sin(needleAngle) * dialR * 0.88f).toFloat()),
-      strokeWidth = 9f,
-      cap = StrokeCap.Round,
+    val ledTrackR = (knobOuterR + capRadius) * 0.50f
+    val ledPos = Offset(
+      x = cx + (cos(needleAngle) * ledTrackR).toFloat(),
+      y = cy + (sin(needleAngle) * ledTrackR).toFloat(),
     )
+    val ledRadius = ((knobOuterR - capRadius) * 0.26f).coerceIn(2.4.dp.toPx(), 4.2.dp.toPx())
+    val ledCoreColor = lerp(activeColor, Color.White, 0.68f)
 
-    // Center glowing pivot dot
+    if (enabled) {
+      drawCircle(
+        brush = Brush.radialGradient(
+          colors = listOf(activeColor.copy(alpha = 0.85f), activeColor.copy(alpha = 0.25f), Color.Transparent),
+          center = ledPos,
+          radius = ledRadius * 3.1f,
+        ),
+        radius = ledRadius * 3.1f,
+        center = ledPos,
+      )
+    }
     drawCircle(
-      color = activeColor.copy(alpha = 0.45f),
-      radius = dialR * 0.22f,
-      center = Offset(cx, cy),
+      color = Color.Black.copy(alpha = 0.72f),
+      radius = ledRadius * 1.28f,
+      center = ledPos,
     )
     drawCircle(
-      color = Color.White,
-      radius = dialR * 0.09f,
-      center = Offset(cx, cy),
+      color = if (enabled) activeColor else activeColor.copy(alpha = 0.35f),
+      radius = ledRadius,
+      center = ledPos,
+    )
+    drawCircle(
+      color = if (enabled) ledCoreColor else Color.White.copy(alpha = 0.30f),
+      radius = ledRadius * 0.52f,
+      center = ledPos,
     )
   }
+}
+
+private fun spectrumColorForFraction(frac: Float): Color {
+  val stops = arrayOf(
+    0.00f to Color(0xFF00E676),
+    0.18f to Color(0xFF00E5FF),
+    0.36f to Color(0xFF2979FF),
+    0.54f to Color(0xFF9D00FF),
+    0.72f to Color(0xFFFF007F),
+    0.88f to Color(0xFFFF2A2A),
+    1.00f to Color(0xFFFF9800),
+  )
+  val clamped = frac.coerceIn(0f, 1f)
+  for (i in 0 until stops.lastIndex) {
+    val (p0, c0) = stops[i]
+    val (p1, c1) = stops[i + 1]
+    if (clamped <= p1) {
+      val localT = ((clamped - p0) / (p1 - p0).coerceAtLeast(0.0001f)).coerceIn(0f, 1f)
+      return lerp(c0, c1, localT)
+    }
+  }
+  return stops.last().second
 }
