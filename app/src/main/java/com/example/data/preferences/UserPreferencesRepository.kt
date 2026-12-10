@@ -11,16 +11,21 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppLanguage
 import com.example.data.model.BackgroundSettings
+import com.example.data.model.BassBoostMode
+import com.example.data.model.CacheStorageStats
 import com.example.data.model.EqualizerState
 import com.example.data.model.LyricLine
 import com.example.data.model.NotificationSettings
 import com.example.data.model.NotificationToneOption
+import com.example.data.model.PlaybackBehaviorSettings
 import com.example.data.model.SonvaThemeMode
 import com.example.data.model.SortDirection
 import com.example.data.model.VideoIdentityRecord
+import com.example.data.model.VideoPlaybackPositionEntry
 import com.example.data.model.VideoSortField
 import com.example.data.model.VideoSortSpec
 import com.example.data.model.VideoViewMode
+import com.example.data.model.VisualizerStyle
 import com.example.data.model.VolumeSyncState
 import com.example.security.HiddenVaultCrypto
 import com.example.security.VaultLockoutRecord
@@ -40,7 +45,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 
-private val Context.sonvaDataStore: DataStore<Preferences> by preferencesDataStore(name = "sonva_prefs")
+internal val Context.sonvaDataStore: DataStore<Preferences> by preferencesDataStore(name = "sonva_prefs")
 
 enum class StartupDestination {
   SPLASH,
@@ -51,6 +56,12 @@ enum class StartupDestination {
 data class StartupDecision(
   val destination: StartupDestination,
   val welcomeShown: Boolean,
+)
+
+data class VideoResumeBootstrapSnapshot(
+  val rememberPlaybackPosition: Boolean,
+  val positions: Map<String, VideoPlaybackPositionEntry>,
+  val hiddenVideoIds: Set<String>,
 )
 
 class UserPreferencesRepository private constructor(
@@ -221,7 +232,8 @@ class UserPreferencesRepository private constructor(
     EqualizerState(
       enabled = prefs[UserPrefKeys.EQ_ENABLED] ?: true,
       masterVolume = (prefs[UserPrefKeys.EQ_MASTER_VOLUME] ?: 0.7).toFloat().coerceIn(0f, 1f),
-      bassDb = (prefs[UserPrefKeys.EQ_BASS_DB] ?: 0.0).toFloat().coerceIn(-10f, 10f),
+      bassDb = (prefs[UserPrefKeys.EQ_BASS_DB] ?: 0.0).toFloat().coerceIn(0f, 10f),
+      bassMode = BassBoostMode.fromWireName(prefs[UserPrefKeys.EQ_BASS_MODE]),
       trebleDb = (prefs[UserPrefKeys.EQ_TREBLE_DB] ?: 0.0).toFloat().coerceIn(-10f, 10f),
       virtualizerEnabled = prefs[UserPrefKeys.EQ_VIRTUALIZER_ENABLED] ?: false,
       virtualBass = (prefs[UserPrefKeys.EQ_VIRTUAL_BASS] ?: 0.0).toFloat().coerceIn(-10f, 10f),
@@ -229,6 +241,7 @@ class UserPreferencesRepository private constructor(
       hasCustomPreset = prefs[UserPrefKeys.EQ_HAS_CUSTOM_PRESET] ?: false,
       bandsDb = bands,
       customBandsDb = customBands,
+      visualizerStyle = VisualizerStyle.fromWireName(prefs[UserPrefKeys.EQ_VISUALIZER_STYLE]),
     )
   }
 
@@ -292,6 +305,16 @@ class UserPreferencesRepository private constructor(
     decodeVolumeSyncStates(prefs[UserPrefKeys.VIDEO_VOLUME_SYNC_JSON])
   }
 
+  val videoPlaybackPositionsFlow: Flow<Map<String, VideoPlaybackPositionEntry>> = safeData.map { prefs ->
+    if (prefs[UserPrefKeys.REMEMBER_PLAYBACK_POSITION] == false) {
+      emptyMap()
+    } else {
+      val hiddenIds = buildHiddenVideoIds(decodeVideoIdentityRecords(prefs[UserPrefKeys.VIDEO_IDENTITY_RECORDS_JSON]))
+      decodeVideoPlaybackPositions(prefs[UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON])
+        .filterKeys { it.isNotBlank() && it !in hiddenIds }
+    }
+  }
+
   val hiddenVaultPinEnvelopeFlow: Flow<String?> = safeData.map { prefs ->
     prefs[UserPrefKeys.HIDDEN_VAULT_PIN_ENVELOPE]
   }
@@ -302,6 +325,23 @@ class UserPreferencesRepository private constructor(
 
   val hiddenVaultLockoutFlow: Flow<VaultLockoutRecord> = safeData.map { prefs ->
     HiddenVaultCrypto.decodeLockoutRecord(prefs[UserPrefKeys.HIDDEN_VAULT_LOCKOUT_JSON])
+  }
+
+  val profileAvatarPathFlow: Flow<String?> = safeData.map { prefs ->
+    prefs[UserPrefKeys.PROFILE_AVATAR_PATH]?.takeIf { it.isNotBlank() && File(it).exists() }
+  }
+
+  val minAudioDurationSecFlow: Flow<Int> = safeData.map { prefs ->
+    (prefs[UserPrefKeys.MIN_AUDIO_DURATION_SEC] ?: 0).coerceAtLeast(0)
+  }
+
+  val playbackBehaviorFlow: Flow<PlaybackBehaviorSettings> = safeData.map { prefs ->
+    PlaybackBehaviorSettings(
+      pauseOnHeadsetDisconnect = prefs[UserPrefKeys.PAUSE_ON_HEADSET_DISCONNECT] ?: true,
+      rememberPlaybackPosition = prefs[UserPrefKeys.REMEMBER_PLAYBACK_POSITION] ?: true,
+      defaultVideoResizeMode = (prefs[UserPrefKeys.DEFAULT_VIDEO_RESIZE_MODE] ?: 0).coerceIn(0, 2),
+      videoAutoRotateFullscreen = prefs[UserPrefKeys.VIDEO_AUTO_ROTATE_FULLSCREEN] ?: false,
+    )
   }
 
   suspend fun setWelcomeCompleted(userName: String, language: AppLanguage, accentColorArgb: Long) {
@@ -464,6 +504,67 @@ class UserPreferencesRepository private constructor(
     return decodeVolumeSyncStates(raw)
   }
 
+  suspend fun getVideoResumeBootstrapSnapshot(): VideoResumeBootstrapSnapshot {
+    val prefs = safeData.first()
+    val remember = prefs[UserPrefKeys.REMEMBER_PLAYBACK_POSITION] ?: true
+    val hiddenIds = buildHiddenVideoIds(decodeVideoIdentityRecords(prefs[UserPrefKeys.VIDEO_IDENTITY_RECORDS_JSON]))
+    if (!remember) {
+      return VideoResumeBootstrapSnapshot(
+        rememberPlaybackPosition = false,
+        positions = emptyMap(),
+        hiddenVideoIds = hiddenIds,
+      )
+    }
+    val positions = decodeVideoPlaybackPositions(prefs[UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON])
+      .filterKeys { it.isNotBlank() && it !in hiddenIds }
+    return VideoResumeBootstrapSnapshot(
+      rememberPlaybackPosition = true,
+      positions = positions,
+      hiddenVideoIds = hiddenIds,
+    )
+  }
+
+  suspend fun getVideoPlaybackPositionsSnapshot(): Map<String, VideoPlaybackPositionEntry> {
+    return getVideoResumeBootstrapSnapshot().positions
+  }
+
+  suspend fun saveVideoPlaybackPositionsSnapshot(positions: Map<String, VideoPlaybackPositionEntry>) {
+    dataStore.edit { prefs ->
+      if (prefs[UserPrefKeys.REMEMBER_PLAYBACK_POSITION] == false) {
+        prefs.remove(UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON)
+        return@edit
+      }
+      val hiddenIds = buildHiddenVideoIds(decodeVideoIdentityRecords(prefs[UserPrefKeys.VIDEO_IDENTITY_RECORDS_JSON]))
+      val pruned = pruneVideoPlaybackPositions(positions, hiddenIds)
+      if (pruned.isEmpty()) {
+        prefs.remove(UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON)
+      } else {
+        prefs[UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON] = jsonCodec.encodeToString(pruned)
+      }
+    }
+  }
+
+  suspend fun clearVideoPlaybackPositions() {
+    dataStore.edit { prefs ->
+      prefs.remove(UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON)
+    }
+  }
+
+  suspend fun removeVideoPlaybackPositions(videoIds: Set<String>) {
+    if (videoIds.isEmpty()) return
+    dataStore.edit { prefs ->
+      val current = decodeVideoPlaybackPositions(prefs[UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON])
+      if (current.isEmpty()) return@edit
+      val filtered = current.filterKeys { it !in videoIds }
+      if (filtered.size == current.size) return@edit
+      if (filtered.isEmpty()) {
+        prefs.remove(UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON)
+      } else {
+        prefs[UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON] = jsonCodec.encodeToString(filtered)
+      }
+    }
+  }
+
   suspend fun saveHiddenVaultPinEnvelope(envelopeJson: String) {
     dataStore.edit { it[UserPrefKeys.HIDDEN_VAULT_PIN_ENVELOPE] = envelopeJson }
   }
@@ -605,11 +706,13 @@ class UserPreferencesRepository private constructor(
       prefs[UserPrefKeys.EQ_ENABLED] = state.enabled
       prefs[UserPrefKeys.EQ_MASTER_VOLUME] = state.masterVolume.toDouble()
       prefs[UserPrefKeys.EQ_BASS_DB] = state.bassDb.toDouble()
+      prefs[UserPrefKeys.EQ_BASS_MODE] = state.bassMode.wireName
       prefs[UserPrefKeys.EQ_TREBLE_DB] = state.trebleDb.toDouble()
       prefs[UserPrefKeys.EQ_VIRTUALIZER_ENABLED] = state.virtualizerEnabled
       prefs[UserPrefKeys.EQ_VIRTUAL_BASS] = state.virtualBass.toDouble()
       prefs[UserPrefKeys.EQ_SELECTED_PRESET] = state.selectedPreset
       prefs[UserPrefKeys.EQ_HAS_CUSTOM_PRESET] = state.hasCustomPreset
+      prefs[UserPrefKeys.EQ_VISUALIZER_STYLE] = state.visualizerStyle.wireName
       state.bandsDb.take(10).forEachIndexed { idx, value ->
         prefs[doublePreferencesKey("eq_band_$idx")] = value.toDouble()
       }
@@ -621,12 +724,274 @@ class UserPreferencesRepository private constructor(
     }
   }
 
+  suspend fun saveVisualizerStyle(style: VisualizerStyle) {
+    dataStore.edit { prefs ->
+      prefs[UserPrefKeys.EQ_VISUALIZER_STYLE] = style.wireName
+    }
+  }
+
   suspend fun saveNotificationSettings(settings: NotificationSettings) {
     dataStore.edit { prefs ->
       prefs[UserPrefKeys.NEW_SONG_NOTIF_ENABLED] = settings.enabled
       prefs[UserPrefKeys.NEW_SONG_NOTIF_SOUND_ENABLED] = settings.soundEnabled
       prefs[UserPrefKeys.NEW_SONG_NOTIF_TONE_KEY] = settings.toneKey
     }
+  }
+
+  suspend fun saveProfileAvatar(pickedImageUri: Uri?): Boolean {
+    if (pickedImageUri == null) return false
+    val existingPath = safeData.first()[UserPrefKeys.PROFILE_AVATAR_PATH]
+    val destDir = File(appContext.filesDir, "sonva_avatars").apply { mkdirs() }
+    val targetFile = File(destDir, "avatar_${System.currentTimeMillis()}.jpg")
+    val copied = runCatching {
+      appContext.contentResolver.openInputStream(pickedImageUri)?.use { input ->
+        targetFile.outputStream().use { output -> input.copyTo(output) }
+      }
+      targetFile.exists() && targetFile.length() > 0L
+    }.getOrDefault(false)
+    if (!copied) {
+      runCatching { targetFile.delete() }
+      return false
+    }
+    existingPath?.let { old ->
+      val oldFile = File(old)
+      if (oldFile.exists() && oldFile.parentFile == destDir) runCatching { oldFile.delete() }
+    }
+    dataStore.edit { prefs ->
+      prefs[UserPrefKeys.PROFILE_AVATAR_PATH] = targetFile.absolutePath
+    }
+    return true
+  }
+
+  suspend fun removeProfileAvatar() {
+    val existingPath = safeData.first()[UserPrefKeys.PROFILE_AVATAR_PATH]
+    if (!existingPath.isNullOrBlank()) {
+      runCatching { File(existingPath).delete() }
+    }
+    dataStore.edit { prefs ->
+      prefs.remove(UserPrefKeys.PROFILE_AVATAR_PATH)
+    }
+  }
+
+  suspend fun setMinAudioDurationSec(seconds: Int) {
+    dataStore.edit { prefs ->
+      prefs[UserPrefKeys.MIN_AUDIO_DURATION_SEC] = seconds.coerceIn(0, 300)
+    }
+  }
+
+  suspend fun savePlaybackBehavior(settings: PlaybackBehaviorSettings) {
+    dataStore.edit { prefs ->
+      prefs[UserPrefKeys.PAUSE_ON_HEADSET_DISCONNECT] = settings.pauseOnHeadsetDisconnect
+      prefs[UserPrefKeys.REMEMBER_PLAYBACK_POSITION] = settings.rememberPlaybackPosition
+      prefs[UserPrefKeys.DEFAULT_VIDEO_RESIZE_MODE] = settings.defaultVideoResizeMode.coerceIn(0, 2)
+      prefs[UserPrefKeys.VIDEO_AUTO_ROTATE_FULLSCREEN] = settings.videoAutoRotateFullscreen
+      if (!settings.rememberPlaybackPosition) {
+        prefs.remove(UserPrefKeys.VIDEO_PLAYBACK_POSITIONS_JSON)
+      }
+    }
+  }
+
+  suspend fun computeCacheStats(): CacheStorageStats {
+    val albumArtBytes = directoryBytes(File(appContext.cacheDir, "album_art"))
+    val videoThumbBytes = directoryBytes(File(appContext.cacheDir, "video_thumbnails"))
+    val trimTempBytes = directoryBytes(File(appContext.cacheDir, "sonva_trim_tmp"))
+    val prefs = safeData.first()
+    val waveformCount = prefs.asMap().keys.count { it.name.startsWith("waveform_peaks_") }
+    return CacheStorageStats(
+      totalBytes = albumArtBytes + videoThumbBytes + trimTempBytes,
+      albumArtBytes = albumArtBytes,
+      videoThumbBytes = videoThumbBytes,
+      trimTempBytes = trimTempBytes,
+      waveformEntryCount = waveformCount,
+    )
+  }
+
+  suspend fun clearAppCache(): CacheStorageStats {
+    listOf("album_art", "video_thumbnails", "sonva_trim_tmp").forEach { folder ->
+      val dir = File(appContext.cacheDir, folder)
+      if (dir.exists()) {
+        runCatching {
+          dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) child.deleteRecursively() else child.delete()
+          }
+        }
+      }
+    }
+    dataStore.edit { prefs ->
+      val waveformKeys = prefs.asMap().keys
+        .filter { it.name.startsWith("waveform_peaks_") }
+        .toList()
+      waveformKeys.forEach { key -> prefs.remove(key) }
+    }
+    return computeCacheStats()
+  }
+
+  suspend fun exportFullAppBackupJson(): String {
+    val prefs = safeData.first()
+    val favs = prefs[UserPrefKeys.FAVORITE_IDS] ?: MediaPreferences.loadFavorites(appContext)
+    val playlistNames = decodeJsonStringList(prefs[UserPrefKeys.CUSTOM_PLAYLIST_NAMES])
+
+    val root = JSONObject().apply {
+      put("schemaVersion", 1)
+      put("app", "Sonva")
+      put("exportedAtMs", System.currentTimeMillis())
+      put("userName", prefs[UserPrefKeys.USER_NAME].orEmpty())
+      put("languageCode", AppLanguage.fromCode(prefs[UserPrefKeys.APP_LANGUAGE]).code)
+      put("themeMode", SonvaThemeMode.fromWireName(prefs[UserPrefKeys.THEME_MODE]).wireName)
+      put("accentColorArgb", prefs[UserPrefKeys.ACCENT_COLOR_ARGB] ?: 0xFFFF9D2EL)
+      put("backgroundOpacity", prefs[UserPrefKeys.BACKGROUND_OPACITY] ?: 0.28)
+      put("backgroundBlur", prefs[UserPrefKeys.BACKGROUND_BLUR] ?: 0.0)
+      put("notificationEnabled", prefs[UserPrefKeys.NEW_SONG_NOTIF_ENABLED] ?: true)
+      put("notificationSoundEnabled", prefs[UserPrefKeys.NEW_SONG_NOTIF_SOUND_ENABLED] ?: true)
+      put(
+        "notificationToneKey",
+        NotificationToneOption.fromKey(prefs[UserPrefKeys.NEW_SONG_NOTIF_TONE_KEY]).key,
+      )
+      put("minAudioDurationSec", (prefs[UserPrefKeys.MIN_AUDIO_DURATION_SEC] ?: 0).coerceAtLeast(0))
+      put(
+        "playbackBehavior",
+        JSONObject().apply {
+          put("pauseOnHeadsetDisconnect", prefs[UserPrefKeys.PAUSE_ON_HEADSET_DISCONNECT] ?: true)
+          put("rememberPlaybackPosition", prefs[UserPrefKeys.REMEMBER_PLAYBACK_POSITION] ?: true)
+          put("defaultVideoResizeMode", (prefs[UserPrefKeys.DEFAULT_VIDEO_RESIZE_MODE] ?: 0).coerceIn(0, 2))
+          put("videoAutoRotateFullscreen", prefs[UserPrefKeys.VIDEO_AUTO_ROTATE_FULLSCREEN] ?: false)
+        },
+      )
+      put("favoriteIds", JSONArray(favs.toList()))
+      put(
+        "customPlaylists",
+        JSONObject().apply {
+          playlistNames.forEach { name ->
+            val trackIds = decodeJsonStringList(prefs[stringPreferencesKey("playlist_tracks_$name")])
+            put(name, JSONArray(trackIds))
+          }
+        },
+      )
+      put(
+        "customLyrics",
+        JSONObject().apply {
+          prefs.asMap().forEach { (key, value) ->
+            if (key.name.startsWith("custom_lyrics_") && value is String && value.isNotBlank()) {
+              val trackId = key.name.removePrefix("custom_lyrics_")
+              val parsed = runCatching { JSONArray(value) }.getOrNull()
+              if (trackId.isNotBlank() && parsed != null) {
+                put(trackId, parsed)
+              }
+            }
+          }
+        },
+      )
+    }
+    return root.toString(2)
+  }
+
+  suspend fun importFullAppBackupJson(rawJson: String): Boolean {
+    val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
+    if (root.optString("app") != "Sonva" && !root.has("schemaVersion")) return false
+
+    val parsedFavorites = mutableSetOf<String>()
+    root.optJSONArray("favoriteIds")?.let { arr ->
+      for (i in 0 until arr.length()) {
+        val id = arr.optString(i, "")
+        if (id.isNotBlank()) parsedFavorites.add(id)
+      }
+    }
+
+    val parsedPlaylists = linkedMapOf<String, List<String>>()
+    root.optJSONObject("customPlaylists")?.let { plObj ->
+      val keys = plObj.keys()
+      while (keys.hasNext()) {
+        val name = keys.next().trim()
+        if (name.isEmpty()) continue
+        val arr = plObj.optJSONArray(name)
+        val ids = if (arr != null) {
+          List(arr.length()) { idx -> arr.optString(idx, "") }.filter { it.isNotBlank() }
+        } else emptyList()
+        parsedPlaylists[name] = ids
+      }
+    }
+
+    val parsedLyrics = linkedMapOf<String, String>()
+    root.optJSONObject("customLyrics")?.let { lyrObj ->
+      val keys = lyrObj.keys()
+      while (keys.hasNext()) {
+        val trackId = keys.next().trim()
+        if (trackId.isEmpty()) continue
+        val arr = lyrObj.optJSONArray(trackId) ?: continue
+        parsedLyrics[trackId] = arr.toString()
+      }
+    }
+
+    dataStore.edit { prefs ->
+      if (root.has("userName")) {
+        prefs[UserPrefKeys.USER_NAME] = root.optString("userName", "").trim()
+      }
+      if (root.has("languageCode")) {
+        prefs[UserPrefKeys.APP_LANGUAGE] = AppLanguage.fromCode(root.optString("languageCode")).code
+      }
+      if (root.has("themeMode")) {
+        prefs[UserPrefKeys.THEME_MODE] = SonvaThemeMode.fromWireName(root.optString("themeMode")).wireName
+      }
+      if (root.has("accentColorArgb")) {
+        prefs[UserPrefKeys.ACCENT_COLOR_ARGB] = root.optLong("accentColorArgb", 0xFFFF9D2EL)
+      }
+      if (root.has("backgroundOpacity")) {
+        prefs[UserPrefKeys.BACKGROUND_OPACITY] = root.optDouble("backgroundOpacity", 0.28).coerceIn(0.0, 0.85)
+      }
+      if (root.has("backgroundBlur")) {
+        prefs[UserPrefKeys.BACKGROUND_BLUR] = root.optDouble("backgroundBlur", 0.0).coerceIn(0.0, 20.0)
+      }
+      if (root.has("notificationEnabled")) {
+        prefs[UserPrefKeys.NEW_SONG_NOTIF_ENABLED] = root.optBoolean("notificationEnabled", true)
+      }
+      if (root.has("notificationSoundEnabled")) {
+        prefs[UserPrefKeys.NEW_SONG_NOTIF_SOUND_ENABLED] = root.optBoolean("notificationSoundEnabled", true)
+      }
+      if (root.has("notificationToneKey")) {
+        prefs[UserPrefKeys.NEW_SONG_NOTIF_TONE_KEY] =
+          NotificationToneOption.fromKey(root.optString("notificationToneKey")).key
+      }
+      if (root.has("minAudioDurationSec")) {
+        prefs[UserPrefKeys.MIN_AUDIO_DURATION_SEC] = root.optInt("minAudioDurationSec", 0).coerceIn(0, 300)
+      }
+      root.optJSONObject("playbackBehavior")?.let { pb ->
+        prefs[UserPrefKeys.PAUSE_ON_HEADSET_DISCONNECT] = pb.optBoolean("pauseOnHeadsetDisconnect", true)
+        prefs[UserPrefKeys.REMEMBER_PLAYBACK_POSITION] = pb.optBoolean("rememberPlaybackPosition", true)
+        prefs[UserPrefKeys.DEFAULT_VIDEO_RESIZE_MODE] = pb.optInt("defaultVideoResizeMode", 0).coerceIn(0, 2)
+        prefs[UserPrefKeys.VIDEO_AUTO_ROTATE_FULLSCREEN] = pb.optBoolean("videoAutoRotateFullscreen", false)
+      }
+      if (root.has("favoriteIds")) {
+        prefs[UserPrefKeys.FAVORITE_IDS] = parsedFavorites
+      }
+      if (root.has("customPlaylists")) {
+        val mergedNames = decodeJsonStringList(prefs[UserPrefKeys.CUSTOM_PLAYLIST_NAMES]).toMutableList()
+        parsedPlaylists.forEach { (name, ids) ->
+          if (!mergedNames.contains(name)) mergedNames.add(name)
+          val key = stringPreferencesKey("playlist_tracks_$name")
+          val existingIds = decodeJsonStringList(prefs[key]).toMutableList()
+          ids.forEach { id -> if (!existingIds.contains(id)) existingIds.add(id) }
+          prefs[key] = JSONArray(existingIds).toString()
+        }
+        prefs[UserPrefKeys.CUSTOM_PLAYLIST_NAMES] = JSONArray(mergedNames).toString()
+      }
+      if (parsedLyrics.isNotEmpty()) {
+        val avail = (prefs[UserPrefKeys.LYRICS_AVAILABLE_TRACKS] ?: emptySet()).toMutableSet()
+        parsedLyrics.forEach { (trackId, encoded) ->
+          prefs[stringPreferencesKey("custom_lyrics_$trackId")] = encoded
+          avail.add(trackId.lowercase())
+        }
+        prefs[UserPrefKeys.LYRICS_AVAILABLE_TRACKS] = avail
+      }
+    }
+    if (root.has("favoriteIds")) {
+      MediaPreferences.saveFavorites(appContext, parsedFavorites)
+    }
+    return true
+  }
+
+  private fun directoryBytes(dir: File): Long {
+    if (!dir.exists()) return 0L
+    return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
   }
 
   suspend fun getCachedWaveform(sourceKey: String): List<Float>? {
@@ -719,12 +1084,55 @@ class UserPreferencesRepository private constructor(
     }.getOrDefault(emptyMap())
   }
 
+  private fun decodeVideoPlaybackPositions(raw: String?): Map<String, VideoPlaybackPositionEntry> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    return runCatching {
+      jsonCodec.decodeFromString<Map<String, VideoPlaybackPositionEntry>>(raw)
+    }.getOrDefault(emptyMap())
+  }
+
+  private fun buildHiddenVideoIds(records: List<VideoIdentityRecord>): Set<String> {
+    if (records.isEmpty()) return emptySet()
+    val ids = HashSet<String>()
+    records.forEach { rec ->
+      if (rec.isHidden) {
+        if (rec.recordId.isNotBlank()) ids.add(rec.recordId)
+        val mediaIdTail = rec.lastKnownUri.substringAfterLast('/', "").trim()
+        if (mediaIdTail.isNotEmpty() && mediaIdTail.all { it.isDigit() }) {
+          val vol = rec.volumeName.ifBlank { "external" }
+          ids.add("$vol:$mediaIdTail")
+        }
+      }
+    }
+    return ids
+  }
+
+  private fun pruneVideoPlaybackPositions(
+    positions: Map<String, VideoPlaybackPositionEntry>,
+    hiddenIds: Set<String>,
+  ): Map<String, VideoPlaybackPositionEntry> {
+    val valid = positions.entries
+      .asSequence()
+      .filter { (id, entry) ->
+        id.isNotBlank() && id !in hiddenIds && entry.positionMs > 0L
+      }
+      .sortedByDescending { it.value.updatedAtMs }
+      .take(MAX_VIDEO_PLAYBACK_POSITIONS)
+      .toList()
+    if (valid.isEmpty()) return emptyMap()
+    return linkedMapOf<String, VideoPlaybackPositionEntry>().apply {
+      valid.forEach { (id, entry) -> put(id, entry) }
+    }
+  }
+
   private val jsonCodec = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
   }
 
   companion object {
+    const val MAX_VIDEO_PLAYBACK_POSITIONS = 250
+
     @Volatile
     private var INSTANCE: UserPreferencesRepository? = null
 

@@ -14,6 +14,7 @@ import com.example.data.model.QueueSource
 import com.example.data.model.TrackSortOrder
 import com.example.data.model.VideoItem
 import com.example.data.model.VisualizerFrame
+import com.example.data.model.VisualizerStyle
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.playback.MediaEngineHolder
 import com.example.playback.QueueReorderResolver
@@ -128,8 +129,19 @@ class SonvaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     MediaEngineHolder.jumpToQueueIndex(index)
   }
 
+  fun setPlaybackSpeed(speed: Float) = MediaEngineHolder.setPlaybackSpeed(speed)
+  fun startSleepTimerMinutes(minutes: Int) = MediaEngineHolder.startSleepTimerMinutes(minutes)
+  fun setSleepTimerEndOfTrack(enabled: Boolean) = MediaEngineHolder.setSleepTimerEndOfTrack(enabled)
+  fun cancelSleepTimer() = MediaEngineHolder.cancelSleepTimer()
+
   fun setVisualizerActive(active: Boolean) {
     MediaEngineHolder.setVisualizerActive(active)
+  }
+
+  fun setVisualizerStyle(style: VisualizerStyle) {
+    viewModelScope.launch {
+      prefs.saveVisualizerStyle(style)
+    }
   }
 
   fun updateEqualizer(transform: (EqualizerState) -> EqualizerState) {
@@ -224,11 +236,33 @@ class SonvaPlayerViewModel(application: Application) : AndroidViewModel(applicat
     }
   }
 
-  fun openVideo(video: VideoItem) = VideoPlaybackEngine.openAndPlay(ctx, video)
+  fun openVideo(video: VideoItem, queue: List<VideoItem> = emptyList()) =
+    VideoPlaybackEngine.openAndPlay(ctx, video, queue)
   fun toggleVideoPlayPause() = VideoPlaybackEngine.togglePlayPause()
+  fun nextVideo() = VideoPlaybackEngine.playNextVideo()
+  fun previousVideo() = VideoPlaybackEngine.playPreviousVideo()
+  fun playVideoAt(index: Int) = VideoPlaybackEngine.playQueueIndex(index)
   fun seekVideoTo(posMs: Long) = VideoPlaybackEngine.seekTo(posMs)
   fun seekVideoBy(deltaMs: Long) = VideoPlaybackEngine.seekBy(deltaMs)
   fun setVideoSpeed(speed: Float) = VideoPlaybackEngine.setSpeed(speed)
+  fun beginVideoTempBoost() = VideoPlaybackEngine.beginTemporarySpeedBoost(2.0f)
+  fun endVideoTempBoost() = VideoPlaybackEngine.endTemporarySpeedBoost()
   fun toggleVideoRepeat() = VideoPlaybackEngine.toggleRepeatOne()
+  fun toggleVideoAutoPlayNext() = VideoPlaybackEngine.toggleAutoPlayNext()
+  fun setVideoBackgroundPlay(enabled: Boolean, allowService: Boolean = true) =
+    VideoPlaybackEngine.setBackgroundPlayEnabled(enabled, allowService)
+  fun setVideoAudioBoost(extraPercent: Int) = VideoPlaybackEngine.setAudioBoostPercent(extraPercent)
+  fun selectVideoAudioTrack(groupIndex: Int, trackIndex: Int) =
+    VideoPlaybackEngine.selectAudioTrack(groupIndex, trackIndex)
+  fun selectVideoSubtitleTrack(groupIndex: Int, trackIndex: Int) =
+    VideoPlaybackEngine.selectSubtitleTrack(groupIndex, trackIndex)
+  fun disableVideoSubtitles() = VideoPlaybackEngine.disableSubtitles()
+  fun addExternalVideoSubtitle(uri: android.net.Uri) =
+    VideoPlaybackEngine.addExternalSubtitle(ctx, uri)
+  fun setVideoAbPointA() = VideoPlaybackEngine.setAbLoopPointA()
+  fun setVideoAbPointB() = VideoPlaybackEngine.setAbLoopPointB()
+  fun clearVideoAbLoop() = VideoPlaybackEngine.clearAbLoop()
+  fun startVideoSleepTimer(minutes: Int) = VideoPlaybackEngine.startSleepTimer(minutes)
+  fun cancelVideoSleepTimer() = VideoPlaybackEngine.cancelSleepTimer()
   fun stopVideoSession() = VideoPlaybackEngine.stopAndReleaseSession(ctx)
 }

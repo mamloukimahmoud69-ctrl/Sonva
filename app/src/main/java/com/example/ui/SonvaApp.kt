@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.pm.ActivityInfo
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,7 +9,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,7 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,9 +38,16 @@ import com.example.data.lyrics.LyricsParser
 import com.example.data.media.MediaStoreRepository
 import com.example.data.model.AppLanguage
 import com.example.data.model.QueueSource
+import com.example.data.model.SonvaThemeMode
 import com.example.data.preferences.StartupDestination
 import com.example.playback.QueueReorderResolver
 import com.example.ui.components.AppBackgroundLayer
+import com.example.ui.components.LocalMiniPlayerMorphState
+import com.example.ui.components.SonvaMorphPlayerOverlay
+import com.example.ui.components.findActivity
+import com.example.ui.components.openAppDetailsSettings
+import com.example.ui.components.rememberMiniPlayerMorphState
+import com.example.ui.i18n.stringsFor
 import com.example.ui.navigation.ArtistDetailRoute
 import com.example.ui.navigation.AudioCutterRoute
 import com.example.ui.navigation.BackgroundEditorRoute
@@ -52,8 +66,8 @@ import com.example.ui.navigation.WelcomeRoute
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.AudioCutterScreen
 import com.example.ui.screens.BackgroundEditorScreen
+import com.example.ui.sonva.SonvaAudioScreen
 import com.example.ui.screens.EditLyricsScreen
-import com.example.ui.screens.EqualizerScreen
 import com.example.ui.screens.FlagSecureEffect
 import com.example.ui.screens.HiddenVideosScreen
 import com.example.ui.screens.HomeScreen
@@ -69,6 +83,8 @@ import com.example.ui.theme.SonvaTheme
 import com.example.ui.viewmodel.CustomOrderCommitResult
 import com.example.ui.viewmodel.SonvaLibraryViewModel
 import com.example.ui.viewmodel.SonvaPlayerViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Composable
@@ -114,6 +130,10 @@ fun SonvaApp(
   val prepState by libraryVm.prepState.collectAsStateWithLifecycle()
   val notifSettings by libraryVm.notificationSettings.collectAsStateWithLifecycle()
   val reorderHintShown by libraryVm.reorderHintShown.collectAsStateWithLifecycle()
+  val profileAvatarPath by libraryVm.profileAvatarPath.collectAsStateWithLifecycle()
+  val minAudioDurationSec by libraryVm.minAudioDurationSec.collectAsStateWithLifecycle()
+  val playbackBehavior by libraryVm.playbackBehavior.collectAsStateWithLifecycle()
+  val cacheStats by libraryVm.cacheStats.collectAsStateWithLifecycle()
 
   val playbackState by playerVm.playbackState.collectAsStateWithLifecycle()
   val visualizerFrame by playerVm.visualizerFrame.collectAsStateWithLifecycle()
@@ -126,19 +146,47 @@ fun SonvaApp(
   var previewLang by remember { mutableStateOf<AppLanguage?>(null) }
   var previewAccent by remember { mutableStateOf<Long?>(null) }
   val appContext = LocalContext.current
+  var showPermSettingsDialog by remember { mutableStateOf(false) }
 
   val mediaPermLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestMultiplePermissions()
-  ) {
+  ) { result ->
     libraryVm.refreshMediaPermissionStatus()
     libraryVm.scanAllMedia()
+    val requiredPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      listOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
+    } else {
+      listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    if (!MediaStoreRepository.hasAudioPermission(appContext)) {
+      val act = appContext.findActivity()
+      val permanentlyDenied = act != null && requiredPerms.any { perm ->
+        result[perm] == false && !ActivityCompat.shouldShowRequestPermissionRationale(act, perm)
+      }
+      if (permanentlyDenied) {
+        showPermSettingsDialog = true
+      }
+    }
   }
 
   val videoPermLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestMultiplePermissions()
-  ) {
+  ) { result ->
     libraryVm.refreshMediaPermissionStatus()
     libraryVm.syncVideos(forceFullReconcile = true)
+    if (!MediaStoreRepository.hasVideoPermission(appContext)) {
+      val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_VIDEO
+      } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+      }
+      val act = appContext.findActivity()
+      if (act != null && result[perm] == false &&
+        !ActivityCompat.shouldShowRequestPermissionRationale(act, perm)
+      ) {
+        showPermSettingsDialog = true
+      }
+    }
   }
 
   val requestMediaPermissions: () -> Unit = {
@@ -174,17 +222,65 @@ fun SonvaApp(
   }
 
   LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+    com.example.playback.VideoPlaybackEngine.flushPlaybackPosition(appContext)
     libraryVm.videoController.onActivityStopped()
   }
 
+  val morphState = rememberMiniPlayerMorphState()
   val currentBackStackEntry by navController.currentBackStackEntryAsState()
   val currentDest = currentBackStackEntry?.destination
+  val isHomeRoute = currentDest?.hasRoute<HomeRoute>() == true
+  val isArtistDetailRoute = currentDest?.hasRoute<ArtistDetailRoute>() == true
+  val isPlaylistDetailRoute = currentDest?.hasRoute<PlaylistDetailRoute>() == true
+  val isEqualizerRoute = currentDest?.hasRoute<EqualizerRoute>() == true
+  val supportsMiniPlayerMorph = isHomeRoute || isArtistDetailRoute || isPlaylistDetailRoute || isEqualizerRoute
+  val isMusicPlayerRoute = currentDest?.hasRoute<MusicPlayerRoute>() == true
+  val isVideoPlayerRoute = currentDest?.hasRoute<VideoPlayerRoute>() == true
   val isHiddenVaultRoute = currentDest?.hasRoute<HiddenVideosRoute>() == true
   val isHiddenPlayerRoute = remember(currentBackStackEntry) {
     if (currentBackStackEntry?.destination?.hasRoute<VideoPlayerRoute>() == true) {
       runCatching { currentBackStackEntry?.toRoute<VideoPlayerRoute>()?.fromHiddenVault == true }
         .getOrDefault(false)
     } else false
+  }
+
+  val isExpandedMusicPlayer = supportsMiniPlayerMorph && morphState.progress > 0.5f
+
+  LaunchedEffect(supportsMiniPlayerMorph) {
+    if (!supportsMiniPlayerMorph && morphState.isActive) {
+      morphState.snapCollapsed()
+    }
+  }
+
+  LaunchedEffect(libraryVm) {
+    com.example.playback.VideoPlaybackEngine.ensureHydrated(appContext)
+    libraryVm.prefs.playbackBehaviorFlow
+      .map { it.rememberPlaybackPosition }
+      .distinctUntilChanged()
+      .collect { remember ->
+        com.example.playback.VideoPlaybackEngine.setRememberPositions(remember, appContext)
+      }
+  }
+
+  LaunchedEffect(hiddenVideos) {
+    val hiddenIds = hiddenVideos.map { it.id }.toSet()
+    com.example.playback.VideoPlaybackEngine.markKnownHiddenVideos(hiddenIds, appContext)
+  }
+
+  LaunchedEffect(
+    isVideoPlayerRoute,
+    isMusicPlayerRoute,
+    isExpandedMusicPlayer,
+    playbackBehavior.videoAutoRotateFullscreen,
+  ) {
+    val act = appContext.findActivity() ?: return@LaunchedEffect
+    if (isVideoPlayerRoute && playbackBehavior.videoAutoRotateFullscreen) {
+      act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    } else if (isMusicPlayerRoute || isExpandedMusicPlayer) {
+      act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+    } else {
+      act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
   }
 
   FlagSecureEffect(
@@ -224,6 +320,28 @@ fun SonvaApp(
     accentColorArgb = activeAccent,
     language = activeLanguage,
   ) {
+    val dialogStrings = stringsFor(activeLanguage)
+    if (showPermSettingsDialog) {
+      AlertDialog(
+        onDismissRequest = { showPermSettingsDialog = false },
+        title = { Text(dialogStrings.permissionNeededTitle) },
+        text = { Text(dialogStrings.openAppSettingsHint) },
+        confirmButton = {
+          TextButton(onClick = {
+            showPermSettingsDialog = false
+            appContext.openAppDetailsSettings(dialogStrings.actionUnavailableMsg)
+          }) {
+            Text(dialogStrings.openSettings)
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { showPermSettingsDialog = false }) {
+            Text(dialogStrings.cancel)
+          }
+        },
+      )
+    }
+    CompositionLocalProvider(LocalMiniPlayerMorphState provides morphState) {
     Box(modifier = Modifier.fillMaxSize()) {
       AppBackgroundLayer(
         themeMode = themeMode,
@@ -249,11 +367,19 @@ fun SonvaApp(
 
       val initialRoute = lockedStartDestination
       if (initialRoute != null) {
+        val navFadeProgress = if (supportsMiniPlayerMorph) morphState.progress.coerceIn(0f, 1f) else 0f
         NavHost(
           navController = navController,
           startDestination = initialRoute,
           enterTransition = { fadeIn() },
           exitTransition = { fadeOut() },
+          modifier = Modifier.graphicsLayer {
+            val fadeAlpha = (1f - (navFadeProgress / 0.48f)).coerceIn(0f, 1f)
+            val pushScale = 1f - 0.03f * (navFadeProgress / 0.62f).coerceIn(0f, 1f)
+            alpha = fadeAlpha
+            scaleX = pushScale
+            scaleY = pushScale
+          },
         ) {
           composable<SplashRoute> {
             SplashScreen(
@@ -279,8 +405,6 @@ fun SonvaApp(
             initialName = userName,
             initialAccentArgb = activeAccent,
             prepState = prepState,
-            hasMediaPermission = hasPermission,
-            onRequestPermissions = requestMediaPermissions,
             onLanguagePreviewChange = { previewLang = it },
             onAccentPreviewChange = { previewAccent = it },
             onComplete = { name, chosenLang, chosenAccent ->
@@ -354,6 +478,7 @@ fun SonvaApp(
             onRenamePlaylist = libraryVm::renamePlaylist,
             onDeletePlaylist = libraryVm::deletePlaylist,
             onAddTrackToPlaylist = libraryVm::addTrackToPlaylist,
+            onAddTracksToPlaylist = libraryVm::addTracksToPlaylist,
             onOpenArtist = { artistName ->
               navController.navigate(ArtistDetailRoute(artistName))
             },
@@ -363,7 +488,7 @@ fun SonvaApp(
             onOpenVideo = { video ->
               navController.navigate(VideoPlayerRoute(video.id, fromHiddenVault = false))
             },
-            onOpenFullPlayer = { navController.navigate(MusicPlayerRoute) },
+            onOpenFullPlayer = { morphState.expand() },
             onOpenLyrics = { id -> navController.navigate(LyricsRoute(id)) },
             onOpenEqualizer = { navController.navigate(EqualizerRoute) },
             onOpenCutter = { id -> navController.navigate(AudioCutterRoute(id)) },
@@ -418,7 +543,7 @@ fun SonvaApp(
             onOpenLyrics = { id -> navController.navigate(LyricsRoute(id)) },
             onOpenEqualizer = { navController.navigate(EqualizerRoute) },
             onOpenCutter = { id -> navController.navigate(AudioCutterRoute(id)) },
-            onOpenPlayer = { navController.navigate(MusicPlayerRoute) },
+            onOpenPlayer = { morphState.expand() },
             onMiniPlayPause = playerVm::togglePlayPause,
             onMiniNext = playerVm::next,
             onMiniPrevious = playerVm::previous,
@@ -441,6 +566,7 @@ fun SonvaApp(
             tracks = listTracks,
             favoriteIds = favoriteIds,
             playbackState = playbackState,
+            customPlaylistNames = customPlaylists.map { it.name },
             onBack = { navController.popBackStack() },
             onPlayQueue = { tracks, startIndex ->
               playerVm.playQueue(tracks, startIndex, playlistSource)
@@ -449,13 +575,15 @@ fun SonvaApp(
               playerVm.playShuffled(tracks, playlistSource)
             },
             onToggleFavorite = playerVm::toggleFavoriteById,
+            onAddTrackToPlaylist = libraryVm::addTrackToPlaylist,
+            onCreatePlaylist = libraryVm::createPlaylist,
             onRemoveFromPlaylist = { trackId ->
               libraryVm.removeTrackFromPlaylist(route.playlistName, trackId)
             },
             onOpenLyrics = { id -> navController.navigate(LyricsRoute(id)) },
             onOpenEqualizer = { navController.navigate(EqualizerRoute) },
             onOpenCutter = { id -> navController.navigate(AudioCutterRoute(id)) },
-            onOpenPlayer = { navController.navigate(MusicPlayerRoute) },
+            onOpenPlayer = { morphState.expand() },
             onMiniPlayPause = playerVm::togglePlayPause,
             onMiniNext = playerVm::next,
             onMiniPrevious = playerVm::previous,
@@ -485,6 +613,10 @@ fun SonvaApp(
             onOpenLyrics = { id -> navController.navigate(LyricsRoute(id)) },
             onOpenEqualizer = { navController.navigate(EqualizerRoute) },
             onOpenCutter = { id -> navController.navigate(AudioCutterRoute(id)) },
+            onSetPlaybackSpeed = playerVm::setPlaybackSpeed,
+            onStartSleepTimerMinutes = playerVm::startSleepTimerMinutes,
+            onSetSleepTimerEndOfTrack = playerVm::setSleepTimerEndOfTrack,
+            onCancelSleepTimer = playerVm::cancelSleepTimer,
           )
         }
 
@@ -528,21 +660,16 @@ fun SonvaApp(
             onSave = playerVm::saveCustomLyrics,
             onClear = playerVm::clearCustomLyrics,
             onBack = { navController.popBackStack() },
+            currentPositionMs = playbackState.positionMs,
           )
         }
 
         composable<EqualizerRoute> {
-          EqualizerScreen(
-            eqState = eqState,
-            visualizerFrame = visualizerFrame,
-            visualizerNeedsMic = visualizerNeedsMic,
-            onSetVisualizerActive = playerVm::setVisualizerActive,
-            onToggleEnabled = { enabled -> playerVm.updateEqualizer { it.copy(enabled = enabled) } },
-            onSelectPreset = playerVm::selectEqPreset,
-            onUpdateBand = playerVm::updateEqBand,
-            onUpdateEffects = playerVm::updateEqualizer,
-            onSaveCustomPreset = playerVm::saveCurrentAsCustomPreset,
-            onReset = playerVm::resetEqualizer,
+          SonvaAudioScreen(
+            language = activeLanguage,
+            onSetLanguage = { lang -> scope.launch { libraryVm.prefs.setLanguage(lang) } },
+            playerVm = playerVm,
+            onOpenFullPlayer = { morphState.expand() },
             onBack = { navController.popBackStack() },
           )
         }
@@ -562,24 +689,59 @@ fun SonvaApp(
 
         composable<VideoPlayerRoute> { entry ->
           val route = entry.toRoute<VideoPlayerRoute>()
+          val activeQueue = if (route.fromHiddenVault) hiddenVideos else videos
           val video = libraryVm.findVideoById(route.videoId) ?: videoState.currentVideo
           val authorizedToPlay = !route.fromHiddenVault ||
             (vaultLockState.isUnlocked && video != null && libraryVm.videoController.canPlayHiddenVideo(video))
           VideoPlayerScreen(
             video = if (authorizedToPlay) video else null,
             videoState = videoState,
-            onStartVideo = playerVm::openVideo,
+            onStartVideo = { target ->
+              if (route.fromHiddenVault) {
+                playerVm.setVideoBackgroundPlay(false, allowService = false)
+              }
+              com.example.playback.VideoPlaybackEngine.openAndPlay(
+                context = appContext,
+                video = target,
+                queue = activeQueue,
+                isHiddenVault = route.fromHiddenVault,
+              )
+            },
             onTogglePlayPause = playerVm::toggleVideoPlayPause,
             onSeekTo = playerVm::seekVideoTo,
             onSeekBy = playerVm::seekVideoBy,
             onSetSpeed = playerVm::setVideoSpeed,
             onToggleRepeat = playerVm::toggleVideoRepeat,
+            onNextVideo = playerVm::nextVideo,
+            onPreviousVideo = playerVm::previousVideo,
+            onPlayQueueIndex = playerVm::playVideoAt,
+            onBeginTempBoost = playerVm::beginVideoTempBoost,
+            onEndTempBoost = playerVm::endVideoTempBoost,
+            onToggleAutoPlayNext = playerVm::toggleVideoAutoPlayNext,
+            onSetBackgroundPlay = { enabled ->
+              playerVm.setVideoBackgroundPlay(enabled, allowService = !route.fromHiddenVault)
+            },
+            onSetAudioBoostPercent = playerVm::setVideoAudioBoost,
+            onSelectAudioTrack = playerVm::selectVideoAudioTrack,
+            onSelectSubtitleTrack = playerVm::selectVideoSubtitleTrack,
+            onDisableSubtitles = playerVm::disableVideoSubtitles,
+            onAddExternalSubtitle = playerVm::addExternalVideoSubtitle,
+            onSetPointA = playerVm::setVideoAbPointA,
+            onSetPointB = playerVm::setVideoAbPointB,
+            onClearAbLoop = playerVm::clearVideoAbLoop,
+            onStartSleepTimer = playerVm::startVideoSleepTimer,
+            onCancelSleepTimer = playerVm::cancelVideoSleepTimer,
             onBack = {
-              playerVm.stopVideoSession()
+              val keepPlayingInBg = !route.fromHiddenVault && videoState.backgroundPlayEnabled && videoState.playing
+              if (!keepPlayingInBg) {
+                playerVm.stopVideoSession()
+              }
               navController.popBackStack()
             },
             fromHiddenVault = route.fromHiddenVault,
             manageFlagSecureLocally = false,
+            defaultResizeIndex = playbackBehavior.defaultVideoResizeMode,
+            autoRotateFullscreen = playbackBehavior.videoAutoRotateFullscreen,
           )
         }
 
@@ -657,6 +819,27 @@ fun SonvaApp(
             onOpenBackgroundEditor = { navController.navigate(BackgroundEditorRoute) },
             onOpenNotificationSettings = { navController.navigate(NotificationsSettingsRoute) },
             onBack = { navController.popBackStack() },
+            avatarPath = profileAvatarPath,
+            onPickAvatar = libraryVm::saveProfileAvatar,
+            onRemoveAvatar = libraryVm::removeProfileAvatar,
+            audioCount = allTracks.size,
+            videoCount = videos.size,
+            isRescanning = prepState.isPreparing,
+            onRescanLibrary = { libraryVm.scanAllMedia() },
+            minAudioDurationSec = minAudioDurationSec,
+            onSetMinAudioDurationSec = libraryVm::setMinAudioDurationSec,
+            cacheStats = cacheStats,
+            onClearCache = { libraryVm.clearAppCache() },
+            playbackBehavior = playbackBehavior,
+            onUpdatePlaybackBehavior = libraryVm::savePlaybackBehavior,
+            onOpenEqualizer = { navController.navigate(EqualizerRoute) },
+            vaultLockState = vaultLockState,
+            onSetupVaultPin = libraryVm.videoController::setupPin,
+            onChangeVaultPin = libraryVm.videoController::changePin,
+            onToggleVaultBiometric = libraryVm.videoController::setBiometricEnabled,
+            onOpenHiddenVault = { navController.navigate(HiddenVideosRoute) },
+            onExportBackupJson = libraryVm::exportFullAppBackupJson,
+            onImportBackupJson = libraryVm::importFullAppBackupJson,
           )
         }
 
@@ -678,6 +861,10 @@ fun SonvaApp(
               scope.launch { libraryVm.prefs.removeBackgroundImage() }
             },
             onBack = { navController.popBackStack() },
+            themeMode = themeMode,
+            onActivateColorfulMode = {
+              scope.launch { libraryVm.prefs.setThemeMode(SonvaThemeMode.COLORFUL) }
+            },
           )
         }
 
@@ -692,6 +879,36 @@ fun SonvaApp(
         }
       }
       }
+
+      if (supportsMiniPlayerMorph) {
+        SonvaMorphPlayerOverlay(
+          morphState = morphState,
+          playbackState = playbackState,
+          lyricsState = lyricsState,
+          customPlaylistNames = customPlaylists.map { it.name },
+          customPlaylists = customPlaylists,
+          favoriteCount = libraryVm.favoriteTracks().size,
+          onPlayPause = playerVm::togglePlayPause,
+          onNext = playerVm::next,
+          onPrevious = playerVm::previous,
+          onSeekTo = playerVm::seekTo,
+          onToggleFavorite = playerVm::toggleFavoriteCurrent,
+          onToggleShuffle = playerVm::toggleShuffle,
+          onCycleRepeat = playerVm::cycleRepeat,
+          onJumpToQueueIndex = playerVm::jumpToQueueIndex,
+          onAddTrackToPlaylist = libraryVm::addTrackToPlaylist,
+          onCreatePlaylist = libraryVm::createPlaylist,
+          onCreatePlaylistWithTrack = libraryVm::createPlaylistWithTrack,
+          onOpenLyrics = { id -> navController.navigate(LyricsRoute(id)) },
+          onOpenEqualizer = { if (!isEqualizerRoute) navController.navigate(EqualizerRoute) },
+          onOpenCutter = { id -> navController.navigate(AudioCutterRoute(id)) },
+          onSetPlaybackSpeed = playerVm::setPlaybackSpeed,
+          onStartSleepTimerMinutes = playerVm::startSleepTimerMinutes,
+          onSetSleepTimerEndOfTrack = playerVm::setSleepTimerEndOfTrack,
+          onCancelSleepTimer = playerVm::cancelSleepTimer,
+        )
+      }
+    }
     }
   }
 }

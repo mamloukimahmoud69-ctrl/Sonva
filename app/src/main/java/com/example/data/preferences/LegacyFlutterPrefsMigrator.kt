@@ -274,11 +274,13 @@ object UserPrefKeys {
   val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
   val EQ_MASTER_VOLUME = doublePreferencesKey("eq_master_volume")
   val EQ_BASS_DB = doublePreferencesKey("eq_bass_db")
+  val EQ_BASS_MODE = stringPreferencesKey("eq_bass_mode_v1")
   val EQ_TREBLE_DB = doublePreferencesKey("eq_treble_db")
   val EQ_VIRTUALIZER_ENABLED = booleanPreferencesKey("eq_virtualizer_enabled")
   val EQ_VIRTUAL_BASS = doublePreferencesKey("eq_virtual_bass")
   val EQ_SELECTED_PRESET = stringPreferencesKey("eq_selected_preset")
   val EQ_HAS_CUSTOM_PRESET = booleanPreferencesKey("eq_has_custom_preset")
+  val EQ_VISUALIZER_STYLE = stringPreferencesKey("eq_visualizer_style_v1")
 
   val NEW_SONG_NOTIF_ENABLED = booleanPreferencesKey("new_song_notifications_enabled")
   val NEW_SONG_NOTIF_SOUND_ENABLED = booleanPreferencesKey("new_song_notifications_sound_enabled")
@@ -300,7 +302,16 @@ object UserPrefKeys {
   val HIDDEN_VIDEO_REORDER_HINT_SHOWN = booleanPreferencesKey("hidden_video_reorder_hint_shown_v1")
   val VIDEO_IDENTITY_RECORDS_JSON = stringPreferencesKey("video_identity_records_v1")
   val VIDEO_VOLUME_SYNC_JSON = stringPreferencesKey("video_volume_sync_v1")
+  val VIDEO_PLAYBACK_POSITIONS_JSON = stringPreferencesKey("video_playback_positions_v1")
   val HIDDEN_VAULT_PIN_ENVELOPE = stringPreferencesKey("hidden_vault_pin_envelope_v1")
   val HIDDEN_VAULT_BIOMETRIC_ENABLED = booleanPreferencesKey("hidden_vault_biometric_enabled_v1")
   val HIDDEN_VAULT_LOCKOUT_JSON = stringPreferencesKey("hidden_vault_lockout_v1")
+
+  // Settings Pro Preferences
+  val PROFILE_AVATAR_PATH = stringPreferencesKey("profile_avatar_path_v1")
+  val MIN_AUDIO_DURATION_SEC = androidx.datastore.preferences.core.intPreferencesKey("min_audio_duration_sec_v1")
+  val PAUSE_ON_HEADSET_DISCONNECT = booleanPreferencesKey("pause_on_headset_disconnect_v1")
+  val REMEMBER_PLAYBACK_POSITION = booleanPreferencesKey("remember_playback_position_v1")
+  val DEFAULT_VIDEO_RESIZE_MODE = androidx.datastore.preferences.core.intPreferencesKey("default_video_resize_mode_v1")
+  val VIDEO_AUTO_ROTATE_FULLSCREEN = booleanPreferencesKey("video_auto_rotate_fullscreen_v1")
 }

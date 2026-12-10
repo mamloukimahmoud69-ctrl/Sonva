@@ -296,6 +296,47 @@ object MediaStoreRepository {
       if (extracted && cached.exists()) cached else null
     }
 
+  suspend fun resolveVideoThumbnailFile(context: Context, video: VideoItem): File? =
+    withContext(Dispatchers.IO) {
+      if (!video.isAccessible) return@withContext null
+      val existingUri = video.thumbnailUri.takeIf { it.isNotBlank() }?.let { raw ->
+        runCatching { Uri.parse(raw) }.getOrNull()
+      }
+      if (existingUri?.scheme == "file") {
+        val file = File(existingUri.path.orEmpty())
+        if (file.exists() && file.length() > 0L) return@withContext file
+      }
+
+      val thumbDir = File(context.cacheDir, "video_thumbnails").apply { mkdirs() }
+      val safeKey = video.id.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { video.uri.hashCode().toString() }
+      val cached = File(thumbDir, "video_thumb_$safeKey.jpg")
+      if (cached.exists() && cached.length() > 0L) return@withContext cached
+
+      val contentUri = video.uri.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+      if (contentUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val thumbOk = runCatching {
+          val bmp = context.contentResolver.loadThumbnail(contentUri, Size(480, 270), null)
+          saveBitmapToFile(bmp, cached)
+        }.getOrDefault(false)
+        if (thumbOk && cached.exists() && cached.length() > 0L) return@withContext cached
+      }
+
+      val mmr = MediaMetadataRetriever()
+      val extracted = runCatching {
+        val localPath = video.path?.takeIf { it.isNotBlank() && File(it).exists() }
+        when {
+          localPath != null -> mmr.setDataSource(localPath)
+          contentUri != null -> mmr.setDataSource(context, contentUri)
+          else -> return@runCatching false
+        }
+        val frame = mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+          ?: mmr.frameAtTime
+        if (frame != null) saveBitmapToFile(frame, cached) else false
+      }.getOrDefault(false)
+      runCatching { mmr.release() }
+      if (extracted && cached.exists() && cached.length() > 0L) cached else null
+    }
+
   suspend fun loadCachedVideos(context: Context): List<VideoItem> = withContext(Dispatchers.IO) {
     val file = File(File(context.filesDir, CACHE_DIR), VIDEO_CACHE_FILE)
     if (!file.exists()) return@withContext emptyList()

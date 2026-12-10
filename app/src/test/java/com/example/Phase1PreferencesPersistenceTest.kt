@@ -295,4 +295,16 @@ class Phase1PreferencesPersistenceTest {
     assertEquals(mapOf("Workout" to listOf("10", "20")), repo.customPlaylistsMapFlow.first())
     assertEquals(setOf("10"), repo.favoriteIdsFlow.first())
   }
+
+  @Test
+  fun `default themeMode is DARK when no preference is saved`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val storeFile = tempFolder.newFile("sonva_default_theme.preferences_pb")
+    val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { storeFile }
+    val repo = UserPreferencesRepository.createForTesting(context, dataStore)
+
+    assertEquals(SonvaThemeMode.DARK, repo.themeModeFlow.first())
+    assertEquals(SonvaThemeMode.DARK, SonvaThemeMode.fromWireName(null))
+    assertEquals(SonvaThemeMode.DARK, SonvaThemeMode.fromWireName("unknown_value"))
+  }
 }

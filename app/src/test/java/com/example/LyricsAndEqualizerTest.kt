@@ -3,14 +3,21 @@ package com.example
 import com.example.data.lyrics.Id3LyricsExtractor
 import com.example.data.lyrics.LyricsParser
 import com.example.data.model.AudioTrack
+import com.example.data.model.BassBoostMode
 import com.example.data.model.EqualizerState
 import com.example.data.model.TrackSortOrder
+import com.example.playback.AndroidVisualizerEngine
+import com.example.playback.SonvaDspAudioProcessor
 import com.example.ui.viewmodel.SonvaLibraryViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 class LyricsAndEqualizerTest {
 
@@ -131,5 +138,173 @@ class LyricsAndEqualizerTest {
       listOf("3", "1", "2")
     )
     assertEquals(listOf("3", "1", "2"), byCustomOrder.map { it.id })
+  }
+
+  @Test
+  fun `visualizer engine detects rhythm beats and maps full spectrum plus waveform`() {
+    val engine = AndroidVisualizerEngine()
+    val quietFft = ByteArray(1024)
+    val quietFrame = engine.processAudioData(
+      fft = quietFft,
+      waveform = ByteArray(1024) { 128.toByte() },
+      samplingRateMilliHz = 48_000_000,
+      nowMs = 1_000L,
+    )
+    assertEquals(32, quietFrame.bins.size)
+    assertEquals(64, quietFrame.waveform.size)
+    assertTrue(!quietFrame.isBeat)
+
+    // Inject strong kick-drum bass (bins 1..4) and crisp mid/high harmonics
+    val punchyFft = ByteArray(1024)
+    for (k in 1..4) {
+      punchyFft[2 * k] = 95
+      punchyFft[2 * k + 1] = 60
+    }
+    for (k in 30..60) {
+      punchyFft[2 * k] = 28
+      punchyFft[2 * k + 1] = 18
+    }
+    val wave = ByteArray(1024) { idx ->
+      if (idx % 2 == 0) 200.toByte() else 56.toByte()
+    }
+
+    val beatFrame = engine.processAudioData(
+      fft = punchyFft,
+      waveform = wave,
+      samplingRateMilliHz = 48_000_000,
+      nowMs = 1_300L,
+    )
+
+    assertTrue("Expected beat trigger on bass transient", beatFrame.isBeat)
+    assertTrue("Expected high beatPulse on onset", beatFrame.beatPulse > 0.7f)
+    assertTrue("Expected elevated bassEnergy", beatFrame.bassEnergy > 0.3f)
+    assertTrue("Expected non-zero high-mid energy", beatFrame.midEnergy > 0.1f)
+    assertTrue("Expected live waveform excursion", beatFrame.waveform.any { kotlin.math.abs(it) > 0.3f })
+  }
+
+  @Test
+  fun `direct PCM pipeline computes Radix-2 FFT spectrum peakLevel and beats without Visualizer permission`() {
+    val engine = AndroidVisualizerEngine().apply {
+      hasPcmPipeline = true
+      setActive(true)
+    }
+
+    val quietPcm = FloatArray(1024)
+    engine.onPcmSamples(quietPcm, sampleRateHz = 48_000, nowMs = 1_000L)
+    val quietFrame = engine.frame.value
+    assertEquals(32, quietFrame.bins.size)
+    assertEquals(64, quietFrame.waveform.size)
+    assertEquals(false, engine.permissionRequired.value)
+    assertEquals(0f, quietFrame.peakLevel, 0.01f)
+    assertTrue(!quietFrame.isBeat)
+
+    val kickAndHiHatPcm = FloatArray(1024) { i ->
+      val subKick = 0.80 * kotlin.math.sin(2.0 * Math.PI * 90.0 * i / 48_000.0)
+      val shimmer = 0.20 * kotlin.math.sin(2.0 * Math.PI * 3500.0 * i / 48_000.0)
+      (subKick + shimmer).toFloat()
+    }
+    engine.onPcmSamples(kickAndHiHatPcm, sampleRateHz = 48_000, nowMs = 1_300L)
+    val activeFrame = engine.frame.value
+
+    assertEquals(false, engine.permissionRequired.value)
+    assertTrue("Expected beat trigger from PCM kick", activeFrame.isBeat)
+    assertTrue("Expected strong beatPulse", activeFrame.beatPulse > 0.7f)
+    assertTrue("Expected elevated bassEnergy", activeFrame.bassEnergy > 0.3f)
+    assertTrue("Expected non-zero mid/high energy", activeFrame.midEnergy > 0.05f || activeFrame.highEnergy > 0.05f)
+    assertTrue("Expected peakLevel headroom meter > 0.5", activeFrame.peakLevel > 0.5f)
+    assertTrue("Expected PCM waveform excursion", activeFrame.waveform.any { kotlin.math.abs(it) > 0.4f })
+  }
+
+  @Test
+  fun `BassBoostMode shapes sub-bass warm and punchy frequency curves distinctly`() {
+    assertEquals(BassBoostMode.DEEP, BassBoostMode.fromWireName("deep"))
+    assertEquals(BassBoostMode.WARM, BassBoostMode.fromWireName("unknown"))
+    assertEquals(BassBoostMode.PUNCHY, BassBoostMode.fromWireName("punchy"))
+
+    val flat = List(10) { 0f }
+    val deepCurve = EqualizerState.effectiveBandsDb(flat, bassDb = 8f, trebleDb = 0f, bassMode = BassBoostMode.DEEP)
+    val warmCurve = EqualizerState.effectiveBandsDb(flat, bassDb = 8f, trebleDb = 0f, bassMode = BassBoostMode.WARM)
+    val punchyCurve = EqualizerState.effectiveBandsDb(flat, bassDb = 8f, trebleDb = 0f, bassMode = BassBoostMode.PUNCHY)
+
+    // Deep emphasizes 32Hz sub-bass and trims 250Hz mud slightly
+    assertTrue(deepCurve[0] > punchyCurve[0])
+    assertTrue(deepCurve[3] < 0f)
+    // Punchy emphasizes 125Hz kick punch more than Deep
+    assertTrue(punchyCurve[2] > deepCurve[2])
+    // Warm fills 32Hz/64Hz evenly and remains neutral at mids
+    assertEquals(warmCurve[0], warmCurve[1], 0.01f)
+    assertEquals(0f, warmCurve[4], 0.01f)
+  }
+
+  @Test
+  fun `SonvaDspAudioProcessor bypasses when disabled and delivers audible Bass EQ Virtualizer and soft limiting`() {
+    val sr = 48_000
+    val frames = 2048
+
+    fun stereoSine(freqHz: Double, ampL: Float, ampR: Float = ampL): FloatArray {
+      val buf = FloatArray(frames * 2)
+      for (i in 0 until frames) {
+        val w = sin(2.0 * PI * freqHz * i / sr).toFloat()
+        buf[i * 2] = ampL * w
+        buf[i * 2 + 1] = ampR * w
+      }
+      return buf
+    }
+
+    fun rms(buf: FloatArray): Double {
+      var sum = 0.0
+      val tailStart = buf.size / 2 // measure steady-state after filter settle
+      val count = buf.size - tailStart
+      for (i in tailStart until buf.size) {
+        val v = buf[i].toDouble()
+        sum += v * v
+      }
+      return sqrt(sum / count.coerceAtLeast(1))
+    }
+
+    // 1. Bypass when enabled == false
+    val bypassDsp = SonvaDspAudioProcessor()
+    bypassDsp.updateState(EqualizerState(enabled = false, bassDb = 10f))
+    val raw60 = stereoSine(60.0, 0.20f)
+    val bypassOut = raw60.copyOf()
+    bypassDsp.processInterleavedFloatForTest(bypassOut, sr, 2)
+    assertEquals(rms(raw60), rms(bypassOut), 1e-6)
+
+    // 2. Bass Boost modes deliver strong low-frequency gain & soft limiter prevents clipping
+    for (mode in listOf(BassBoostMode.DEEP, BassBoostMode.WARM, BassBoostMode.PUNCHY)) {
+      val dsp = SonvaDspAudioProcessor()
+      dsp.updateState(EqualizerState(enabled = true, bassDb = 9f, bassMode = mode))
+      val freq = if (mode == BassBoostMode.PUNCHY) 100.0 else 60.0
+      val input = stereoSine(freq, 0.18f)
+      val inputRms = rms(input)
+      val out = input.copyOf()
+      dsp.processInterleavedFloatForTest(out, sr, 2)
+      val outRms = rms(out)
+      assertTrue("Expected >1.8x bass RMS boost for $mode (was ${outRms / inputRms})", outRms > inputRms * 1.8)
+
+      // High-amplitude stress test stays bounded <= 1.0f
+      val loud = stereoSine(freq, 0.90f)
+      dsp.processInterleavedFloatForTest(loud, sr, 2)
+      assertTrue("Soft limiter must prevent >1.0f clipping", loud.all { !it.isNaN() && abs(it) <= 1.0f })
+    }
+
+    // 3. 10-band Parametric EQ boosts 1kHz band (+12 dB -> ~4x amplitude)
+    val eqDsp = SonvaDspAudioProcessor()
+    val bands = List(10) { idx -> if (idx == 5) 12f else 0f } // index 5 = 1000Hz
+    eqDsp.updateState(EqualizerState(enabled = true, bandsDb = bands))
+    val raw1k = stereoSine(1000.0, 0.10f)
+    val eqOut = raw1k.copyOf()
+    eqDsp.processInterleavedFloatForTest(eqOut, sr, 2)
+    assertTrue("Expected >2.5x RMS at 1kHz +12dB", rms(eqOut) > rms(raw1k) * 2.5)
+
+    // 4. Stereo Mid-Side Virtualizer widens L-R channel separation
+    val virtDsp = SonvaDspAudioProcessor()
+    virtDsp.updateState(EqualizerState(enabled = true, virtualizerEnabled = true, virtualBass = 8f))
+    val asymmetric = stereoSine(440.0, ampL = 0.40f, ampR = 0.15f)
+    val virtOut = asymmetric.copyOf()
+    virtDsp.processInterleavedFloatForTest(virtOut, sr, 2)
+    val diffIn = abs(asymmetric[frames] - asymmetric[frames + 1])
+    val diffOut = abs(virtOut[frames] - virtOut[frames + 1])
+    assertTrue("Expected Virtualizer to widen stereo L-R difference", diffOut > diffIn * 1.4f)
   }
 }

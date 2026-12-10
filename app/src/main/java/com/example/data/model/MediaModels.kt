@@ -11,13 +11,14 @@ enum class SonvaThemeMode(val wireName: String) {
 
   companion object {
     fun fromWireName(value: String?): SonvaThemeMode =
-      entries.firstOrNull { it.wireName == value } ?: COLORFUL
+      entries.firstOrNull { it.wireName == value } ?: DARK
   }
 }
 
 enum class AppLanguage(val code: String, val displayLabel: String) {
   AR("ar", "العربية"),
-  EN("en", "English");
+  EN("en", "English"),
+  FR("fr", "Français");
 
   companion object {
     fun fromCode(code: String?): AppLanguage =
@@ -285,6 +286,14 @@ data class VolumeSyncState(
 )
 
 @Immutable
+@Serializable
+data class VideoPlaybackPositionEntry(
+  val positionMs: Long,
+  val durationMs: Long = 0L,
+  val updatedAtMs: Long = 0L,
+)
+
+@Immutable
 data class HiddenVaultLockState(
   val isPinConfigured: Boolean = false,
   val biometricEnabled: Boolean = false,
@@ -318,15 +327,38 @@ data class PlaybackSnapshot(
   val isFavorite: Boolean = false,
   val favoriteIds: Set<String> = emptySet(),
   val queue: List<AudioTrack> = emptyList(),
+  val playbackSpeed: Float = 1.0f,
+  val sleepTimerRemainingMs: Long = 0L,
+  val sleepTimerEndOfTrack: Boolean = false,
 ) {
   val currentTrackId: String?
     get() = currentTrack?.id?.takeIf { it.isNotBlank() }
+}
+
+enum class VisualizerStyle(val wireName: String) {
+  LED_MATRIX("led_matrix"),
+  SPECTRUM_BARS("spectrum_bars"),
+  AUDIO_WAVE("audio_wave"),
+  RADIAL_PULSE("radial_pulse"),
+  MIRROR_SYMMETRY("mirror_symmetry");
+
+  companion object {
+    fun fromWireName(raw: String?): VisualizerStyle =
+      entries.firstOrNull { it.wireName == raw } ?: LED_MATRIX
+  }
 }
 
 @Immutable
 data class VisualizerFrame(
   val bins: List<Float> = emptyList(),
   val peaks: List<Float> = emptyList(),
+  val waveform: List<Float> = emptyList(),
+  val bassEnergy: Float = 0f,
+  val midEnergy: Float = 0f,
+  val highEnergy: Float = 0f,
+  val beatPulse: Float = 0f,
+  val peakLevel: Float = 0f,
+  val isBeat: Boolean = false,
   val timestampMs: Long = 0L,
 )
 
@@ -338,11 +370,23 @@ data class BackgroundSettings(
   val accentColorArgb: Long = 0xFFFF9D2E,
 )
 
+enum class BassBoostMode(val wireName: String, val centerHz: Int) {
+  DEEP("deep", 50),
+  WARM("warm", 85),
+  PUNCHY("punchy", 110);
+
+  companion object {
+    fun fromWireName(raw: String?): BassBoostMode =
+      entries.firstOrNull { it.wireName == raw } ?: WARM
+  }
+}
+
 @Immutable
 data class EqualizerState(
   val enabled: Boolean = true,
   val masterVolume: Float = 0.7f,
   val bassDb: Float = 0f,
+  val bassMode: BassBoostMode = BassBoostMode.WARM,
   val trebleDb: Float = 0f,
   val virtualizerEnabled: Boolean = false,
   val virtualBass: Float = 0f,
@@ -350,6 +394,7 @@ data class EqualizerState(
   val hasCustomPreset: Boolean = false,
   val bandsDb: List<Float> = List(10) { 0f },
   val customBandsDb: List<Float> = List(10) { 0f },
+  val visualizerStyle: VisualizerStyle = VisualizerStyle.LED_MATRIX,
 ) {
   companion object {
     val BandLabels = listOf(
@@ -369,24 +414,67 @@ data class EqualizerState(
       "Vocal" to listOf(0f, -1f, -2f, 1f, 3f, 4f, 4f, 3f, 1f, 0f),
     )
 
+    fun effectiveBandsDb(
+      uiBandsDb: List<Float>,
+      bassDb: Float,
+      trebleDb: Float,
+      bassMode: BassBoostMode = BassBoostMode.WARM,
+    ): List<Float> = List(10) { uiIdx ->
+      val base = uiBandsDb.getOrElse(uiIdx) { 0f }
+      val clampedBass = bassDb.coerceIn(0f, 10f)
+      val bassTilt = when (bassMode) {
+        BassBoostMode.DEEP -> when (uiIdx) {
+          0 -> clampedBass * 1.00f
+          1 -> clampedBass * 0.72f
+          2 -> clampedBass * 0.20f
+          3 -> -clampedBass * 0.14f
+          else -> 0f
+        }
+        BassBoostMode.WARM -> when (uiIdx) {
+          0 -> clampedBass * 0.85f
+          1 -> clampedBass * 0.85f
+          2 -> clampedBass * 0.45f
+          else -> 0f
+        }
+        BassBoostMode.PUNCHY -> when (uiIdx) {
+          0 -> clampedBass * 0.45f
+          1 -> clampedBass * 0.90f
+          2 -> clampedBass * 0.82f
+          3 -> clampedBass * 0.25f
+          else -> 0f
+        }
+      }
+      val trebleTilt = if (uiIdx >= 7) trebleDb * 0.7f else 0f
+      (base + bassTilt + trebleTilt).coerceIn(-12f, 12f)
+    }
+
+    fun effectiveBandsDb(state: EqualizerState): List<Float> = effectiveBandsDb(
+      uiBandsDb = state.bandsDb,
+      bassDb = state.bassDb,
+      trebleDb = state.trebleDb,
+      bassMode = state.bassMode,
+    )
+
     fun mapUiBandsToNativeBands(
       uiBandsDb: List<Float>,
       bassDb: Float,
       trebleDb: Float,
       nativeCenterFreqsHz: IntArray,
+      bassMode: BassBoostMode = BassBoostMode.WARM,
     ): List<Float> {
       if (nativeCenterFreqsHz.isEmpty()) return emptyList()
       val sums = FloatArray(nativeCenterFreqsHz.size)
       val counts = IntArray(nativeCenterFreqsHz.size)
+      val effective = effectiveBandsDb(
+        uiBandsDb = uiBandsDb,
+        bassDb = bassDb,
+        trebleDb = trebleDb,
+        bassMode = bassMode,
+      )
 
-      for (uiIdx in 0 until minOf(10, uiBandsDb.size)) {
+      for (uiIdx in 0 until minOf(10, effective.size)) {
         val uiFreqLog = kotlin.math.ln(BandFrequenciesHz[uiIdx].toDouble())
-        val tilt = when {
-          uiIdx <= 1 -> bassDb * 0.6f
-          uiIdx >= 7 -> trebleDb * 0.7f
-          else -> 0f
-        }
-        val effectiveDb = (uiBandsDb[uiIdx] + tilt).coerceIn(-12f, 12f)
+        val effectiveDb = effective[uiIdx]
         var bestNative = 0
         var bestDist = Double.MAX_VALUE
         for (nIdx in nativeCenterFreqsHz.indices) {
@@ -412,30 +500,50 @@ enum class NotificationToneOption(
   val key: String,
   val titleAr: String,
   val titleEn: String,
+  val titleFr: String,
   val subtitleAr: String,
   val subtitleEn: String,
+  val subtitleFr: String,
 ) {
   TONE_ONE(
     key = "tone_one",
     titleAr = "نبضة الأورا",
     titleEn = "Aura Pulse",
+    titleFr = "Impulsion Aura",
     subtitleAr = "رنين دافئ ومتوازن للأغاني الجديدة",
     subtitleEn = "Warm balanced tone for new tracks",
+    subtitleFr = "Tonalité douce et équilibrée pour nouveaux titres",
   ),
   TONE_TWO(
     key = "tone_two",
     titleAr = "وميض سونفا",
     titleEn = "Sonva Shimmer",
+    titleFr = "Éclat Sonva",
     subtitleAr = "نغمة إلكترونية خفيفة وسريعة",
     subtitleEn = "Crisp luminous chime",
+    subtitleFr = "Carillon lumineux et vif",
   ),
   TONE_THREE(
     key = "tone_three",
     titleAr = "صدى الطاقة",
     titleEn = "Energy Echo",
+    titleFr = "Écho Énergie",
     subtitleAr = "نغمة حديثة بلمسة إيقاعية",
     subtitleEn = "Modern rhythmic alert",
+    subtitleFr = "Alerte rythmique moderne",
   );
+
+  fun titleFor(language: AppLanguage): String = when (language) {
+    AppLanguage.AR -> titleAr
+    AppLanguage.EN -> titleEn
+    AppLanguage.FR -> titleFr
+  }
+
+  fun subtitleFor(language: AppLanguage): String = when (language) {
+    AppLanguage.AR -> subtitleAr
+    AppLanguage.EN -> subtitleEn
+    AppLanguage.FR -> subtitleFr
+  }
 
   companion object {
     fun fromKey(key: String?): NotificationToneOption =
@@ -464,3 +572,21 @@ data class LibraryPreparationState(
   val videoCount: Int = 0,
   val lyricsCount: Int = 0,
 )
+
+@Immutable
+data class PlaybackBehaviorSettings(
+  val pauseOnHeadsetDisconnect: Boolean = true,
+  val rememberPlaybackPosition: Boolean = true,
+  val defaultVideoResizeMode: Int = 0, // 0 = FIT, 1 = FILL, 2 = ZOOM
+  val videoAutoRotateFullscreen: Boolean = false,
+)
+
+@Immutable
+data class CacheStorageStats(
+  val totalBytes: Long = 0L,
+  val albumArtBytes: Long = 0L,
+  val videoThumbBytes: Long = 0L,
+  val trimTempBytes: Long = 0L,
+  val waveformEntryCount: Int = 0,
+)
+
